@@ -13,7 +13,7 @@ const STAGES = [
     const oldTaskHashes={t1:'4dcee95',t2:'6927ebd4',t3:'7fb0ffdb',t4:'fc7d9b50',t5:'512e16ff',t6:'40f30a8c'};
     function fingerprint(obj){let h=2166136261;const text=JSON.stringify(obj);for(let i=0;i<text.length;i++){h^=text.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);}
     let currentPatientId = null, searchSequence=0, searchTimer=null;
-    let pendingStage = null;
+    let pendingStage = null, patientModalSeq=0, taskModalSeq=0;
     const localVisibilityFields=['name','phone','age','gender','channel','admin','doctor','stage','bonuses','nps','nospam','inclinic','plan','note'];
     const localDefaultHidden=new Set(['gender','channel','nps','inclinic','note']);
     function cardFieldVisible(p,key){return typeof p?.visibility?.[key]==='boolean'?p.visibility[key]:!localDefaultHidden.has(key);}
@@ -74,7 +74,7 @@ const STAGES = [
 
     let patientModalMode = 'edit';
 
-    function openPatientModal(mode) {
+    function openPatientModal(mode) { ++patientModalSeq;
       if(!requireManual())return;
       patientModalMode = mode || 'edit';
       patientEditVersion=mode==='create'?null:DB.patients[currentPatientId]?.version;patientDraftId=mode==='create'?newId('p'):null;
@@ -135,11 +135,11 @@ const STAGES = [
       setTimeout(() => document.getElementById('pf-name').focus(), 50);
     }
 
-    function closePatientModal() {
+    function closePatientModal() { ++patientModalSeq;
       document.getElementById('patient-modal').classList.remove('open');document.getElementById('patient-duplicates').replaceChildren();
     }
 
-    async function savePatientCard(acknowledgedDuplicates=[]) {
+    async function savePatientCard(acknowledgedDuplicates=[],triggerButton=document.getElementById('patient-save-button')) {
       if(!requireManual()||patientSaving)return;
       const name=document.getElementById('pf-name').value.trim(),phone=document.getElementById('pf-phone').value.trim();
       if(!name||!phone){showManualError('patient-save-error','Укажите ФИО и телефон');return;}
@@ -151,9 +151,9 @@ const STAGES = [
       if(window.crmUser?.role==='administrator'){delete p.plan;delete p.bonuses;}
       p.history.unshift({type:'system',icon:creating?'📋':'✏️',title:creating?'Карточка создана':'Карточка обновлена',date:nowLabel(),body:creating?'Пациент добавлен в CRM':'Данные пациента изменены'});
       if(creating&&p.note)p.history.unshift({type:'note',icon:'📝',title:'Заметка',date:nowLabel(),body:escapeHtml(p.note)});
-      patientSaving=true;document.getElementById('patient-save-button').disabled=true;showManualError('patient-save-error','');
-      try{const values=readLocalVisibility();if(window.crmUser?.role==='administrator'){delete values.plan;delete values.bonuses;}const result=await window.crmApi('/api/manual/patients/'+id,'PUT',{record:p,expectedVersion:patientEditVersion,acknowledgedDuplicates,personalVisibility:{all:document.getElementById('pf-apply-all').checked,values}});if(!result.personalVisibilityApplied){showManualError('patient-save-error','Карточка сохранена, но настройки отображения не применены. Дождитесь окончания обновления сайта и откройте карточку заново.');await window.crmRefreshManual();return;}window.crmUpdateUser(result.user);await window.crmRefreshManual();closePatientModal();showView('comms');selectPatient(id);toast('Карточка сохранена');}
-      catch(e){if(e.message!=='session_changed'){showManualError('patient-save-error',e.message);if(e.code==='possible_duplicate'){const phoneAtReview=phone;window.crmShowDuplicates('patient-duplicates',e.details.matches,ids=>{if(document.getElementById('pf-phone').value.trim()!==phoneAtReview){showManualError('patient-save-error','Телефон изменён. Проверьте совпадения заново.');document.getElementById('patient-duplicates').replaceChildren();return;}savePatientCard(ids);});}}}
+      const seq=patientModalSeq,startedRevision=manualRevision;patientSaving=true;document.getElementById('patient-save-button').disabled=true;showManualError('patient-save-error','');
+      try{const values=readLocalVisibility();if(window.crmUser?.role==='administrator'){delete values.plan;delete values.bonuses;}const result=await window.crmApi('/api/manual/patients/'+id,'PUT',{record:p,expectedVersion:patientEditVersion,acknowledgedDuplicates,personalVisibility:{all:document.getElementById('pf-apply-all').checked,values}});if(!result.personalVisibilityApplied){showManualError('patient-save-error','Карточка сохранена, но настройки отображения не применены. Дождитесь окончания обновления сайта и откройте карточку заново.');await window.crmRefreshManual();return;}window.crmUpdateUser(result.user);await window.crmRefreshManual();if(seq!==patientModalSeq||startedRevision!==manualRevision)return;await window.crmSaved(triggerButton);if(seq!==patientModalSeq||!manualReady)return;closePatientModal();showView('comms');selectPatient(id);toast('Карточка сохранена');}
+      catch(e){if(e.message!=='session_changed'){showManualError('patient-save-error',e.message);if(e.code==='possible_duplicate'){const phoneAtReview=phone;window.crmShowDuplicates('patient-duplicates',e.details.matches,(ids,button)=>{if(document.getElementById('pf-phone').value.trim()!==phoneAtReview){showManualError('patient-save-error','Телефон изменён. Проверьте совпадения заново.');document.getElementById('patient-duplicates').replaceChildren();return;}savePatientCard(ids,button);});}}}
       finally{patientSaving=false;document.getElementById('patient-save-button').disabled=false;}
     }
 
@@ -197,7 +197,7 @@ const STAGES = [
       pendingStage = null;
     }
 
-    async function confirmStage() {if(pendingStage==null)return;const id=currentPatientId,stage=pendingStage;await movePatientStage(id,stage);closeStageModal();}
+    async function confirmStage() {if(pendingStage==null)return;const id=currentPatientId,stage=pendingStage,button=document.getElementById('stage-save');button.disabled=true;try{if(await movePatientStage(id,stage)){await window.crmSaved(button);if(pendingStage===stage&&currentPatientId===id)closeStageModal();}}finally{button.disabled=false;}}
 
     // ===== RENDER =====
     function updateInboxCount() {
@@ -430,7 +430,7 @@ const STAGES = [
       if(!requireManual())return;newStage=parseInt(newStage,10);const p=DB.patients[id];if(!p||newStage<1||newStage>5||p.stageNum===newStage)return;
       const old=STAGES.find(x=>x.num===p.stageNum),neu=STAGES.find(x=>x.num===newStage);
       const next={...p,stageNum:newStage,history:[{type:'system',icon:'🔄',title:'Смена этапа',date:nowLabel(),body:'Этап: '+(old?.label||'—')+' → '+neu.label},...p.history]};
-      try{await window.crmApi('/api/manual/patients/'+id,'PUT',{record:next,expectedVersion:p.version,createStageTask:true});await window.crmRefreshManual();toast('Этап изменён');}catch(e){if(e.message!=='session_changed')toast(e.message);}
+      try{await window.crmApi('/api/manual/patients/'+id,'PUT',{record:next,expectedVersion:p.version,createStageTask:true});await window.crmRefreshManual();toast('Этап изменён');return true;}catch(e){if(e.message!=='session_changed')toast(e.message);}
     }
 
     let TASKS = [];
@@ -492,7 +492,7 @@ const STAGES = [
     }
     let editingTaskId=null;
     function addDemoTask(){openTaskEditor();}
-    function openTaskEditor(id){
+    function openTaskEditor(id){++taskModalSeq;
       if(!requireManual())return;const task=id?TASKS.find(t=>t.id===id):null;if(id&&!task)return;editingTaskId=task?task.id:null;taskEditVersion=task?.version??null;taskDraftId=task?null:newId('t');showManualError('task-save-error','');
       document.getElementById('task-modal-title').textContent=task?'Редактирование задачи':'Новая задача';window.crmFillStaff(document.getElementById('task-assignee-user'),task?.assigneeUserId||'');document.getElementById('task-title').value=task?.title||'';document.getElementById('task-assignee').value=task?.assignee==='—'?'':task?.assignee||'';document.getElementById('task-due').value=localInputValue(task?.dueAt);
       const legacy=task&&!task.dueAt&&task.due&&task.due!=='без срока'?task.due:'';document.getElementById('task-legacy-due').textContent=legacy?'Прежний срок: '+legacy+' (без точной даты)':'';document.getElementById('task-clear-legacy-wrap').style.display=legacy?'':'none';document.getElementById('task-clear-legacy').checked=false;
@@ -503,22 +503,22 @@ const STAGES = [
     window.crmOpenTaskById=function(id){if(!TASKS.some(t=>t.id===id)){toast('Задача недоступна.');return;}showView('tasks');openTaskEditor(id);};
     window.crmGetManualPatientOptions=()=>Object.values(DB.patients).map(p=>({id:p.id,name:p.name,phone:p.phone}));
     window.crmOpenPatientRef=function(ref){if(!ref)return;closePatientModal();if(ref.startsWith('tg_')){showView('comms');window.tgSelect(ref.slice(3));return;}if(!DB.patients[ref]){toast('Карточка не найдена');return;}showView('comms');selectPatient(ref);};
-    window.crmShowDuplicates=function(container,matches,proceed){const box=document.getElementById(container);box.replaceChildren();const title=document.createElement('p');title.textContent='Возможные совпадения по телефону. Сначала проверьте карточки: один номер может принадлежать разным людям.';box.append(title);for(const p of matches){const row=document.createElement('div'),button=document.createElement('button');row.style.margin='5px 0';button.type='button';button.className='badge';button.textContent=(p.kind==='telegram'?'Telegram · ':'Карточка · ')+(p.name||'Без имени')+' · '+(p.phone||'без телефона')+(p.source==='telegram'?' · телефон не проверен':'');button.onclick=()=>window.crmOpenPatientRef(p.id);row.append(button);box.append(row);}const button=document.createElement('button');button.type='button';button.className='badge';button.textContent='Проверено — сохранить отдельно';button.onclick=()=>proceed(matches.map(p=>p.id));box.append(button);};
+    window.crmShowDuplicates=function(container,matches,proceed){const box=document.getElementById(container);box.replaceChildren();const title=document.createElement('p');title.textContent='Возможные совпадения по телефону. Сначала проверьте карточки: один номер может принадлежать разным людям.';box.append(title);for(const p of matches){const row=document.createElement('div'),button=document.createElement('button');row.style.margin='5px 0';button.type='button';button.className='badge';button.textContent=(p.kind==='telegram'?'Telegram · ':'Карточка · ')+(p.name||'Без имени')+' · '+(p.phone||'без телефона')+(p.source==='telegram'?' · телефон не проверен':'');button.onclick=()=>window.crmOpenPatientRef(p.id);row.append(button);box.append(row);}const button=document.createElement('button');button.type='button';button.className='badge';button.textContent='Проверено — сохранить отдельно';button.onclick=()=>proceed(matches.map(p=>p.id),button);box.append(button);};
     function renderPatientRelations(id){window.crmRenderRelatedTasks('pr-linked-tasks',id);}
     window.crmRenderRelatedTasks=function(container,ref){const box=document.getElementById(container);box.replaceChildren();const tasks=TASKS.filter(t=>t.patientId===ref);if(!tasks.length){box.textContent='Нет связанных задач';return;}for(const task of tasks){const b=document.createElement('button');b.type='button';b.className='badge';b.textContent=(task.done?'✓ ':'')+task.title;b.onclick=()=>{showView('tasks');openTaskEditor(task.id);};box.append(b);}};
     window.crmTaskForReference=function(ref){if(!requireManual())return;openTaskEditor();const select=document.getElementById('task-patient');select.value=ref;if(select.value!==ref){closeTaskModal();toast('Связанная запись недоступна.');}};
     window.crmTaskForManual=()=>{if(currentPatientId)window.crmTaskForReference(currentPatientId);};
     window.crmPatientSearch=function(){const q=document.getElementById('patient-search').value.trim(),seq=++searchSequence,box=document.getElementById('patient-search-results');clearTimeout(searchTimer);box.replaceChildren();if(!q){box.style.display='none';return;}box.style.display='';if(!manualReady){box.textContent='Войдите в CRM для поиска.';return;}box.textContent='Поиск…';searchTimer=setTimeout(async()=>{try{const result=await window.crmApi('/api/patients/search?q='+encodeURIComponent(q));if(seq!==searchSequence)return;box.replaceChildren();if(!result.items.length){box.textContent='Нет совпадений. Для поиска укажите хотя бы 2 буквы или 3 цифры.';return;}for(const item of result.items){const row=document.createElement('div'),b=document.createElement('button');row.style.margin='5px 0';b.type='button';b.className='badge';b.textContent=(item.kind==='telegram'?'Telegram · ':'Карточка · ')+(item.name||'Без имени')+(item.phone?' · '+item.phone:'')+(item.source==='telegram'?' · телефон не проверен':'');b.onclick=()=>window.crmOpenPatientRef(item.id);row.append(b);box.append(row);}}catch(e){if(seq===searchSequence)box.textContent=e.message;}},200);};
     function openTaskLinkedPatient(){const task=TASKS.find(t=>t.id===editingTaskId);if(!task?.patientId)return;const id=task.patientId;closeTaskModal();openTaskPatient(id);}
-    function closeTaskModal(){document.getElementById('task-modal').classList.remove('open');editingTaskId=null;}
+    function closeTaskModal(){++taskModalSeq;document.getElementById('task-modal').classList.remove('open');editingTaskId=null;}
     async function saveTask(){
       if(!requireManual()||taskSaving)return;const title=document.getElementById('task-title').value.trim();if(!title){showManualError('task-save-error','Укажите задачу');return;}
       const dateValue=document.getElementById('task-due').value,date=dateValue?new Date(dateValue):null;if(date&&Number.isNaN(date.getTime())){showManualError('task-save-error','Проверьте срок');return;}
       const task=editingTaskId&&TASKS.find(t=>t.id===editingTaskId);if(editingTaskId&&!task){showManualError('task-save-error','Задача недоступна');return;}
       const keepLegacy=task&&!task.dueAt&&task.due&&task.due!=='без срока'&&!date&&!document.getElementById('task-clear-legacy').checked;
       const record={...task,title,assigneeUserId:document.getElementById('task-assignee-user').value,assignee:document.getElementById('task-assignee').value.trim()||'—',patientId:document.getElementById('task-patient').value,dueAt:date?date.toISOString():null,due:date?date.toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):keepLegacy?task.due:'без срока',overdue:keepLegacy?task.overdue:!!(date&&date.getTime()<Date.now()),done:task?.done||false,source:task?.source||'Вручную'};
-      const id=editingTaskId||taskDraftId;taskSaving=true;document.getElementById('task-save-button').disabled=true;showManualError('task-save-error','');
-      try{await window.crmApi('/api/manual/tasks/'+id,'PUT',{record,expectedVersion:taskEditVersion});await window.crmRefreshManual();closeTaskModal();filterTasks('all');toast('Задача сохранена');}
+      const id=editingTaskId||taskDraftId,seq=taskModalSeq,startedRevision=manualRevision;taskSaving=true;document.getElementById('task-save-button').disabled=true;showManualError('task-save-error','');
+      try{await window.crmApi('/api/manual/tasks/'+id,'PUT',{record,expectedVersion:taskEditVersion});await window.crmRefreshManual();if(seq!==taskModalSeq||startedRevision!==manualRevision)return;await window.crmSaved(document.getElementById('task-save-button'));if(seq!==taskModalSeq||!manualReady)return;closeTaskModal();filterTasks('all');toast('Задача сохранена');}
       catch(e){if(e.message!=='session_changed')showManualError('task-save-error',e.message);}
       finally{taskSaving=false;document.getElementById('task-save-button').disabled=false;}
     }

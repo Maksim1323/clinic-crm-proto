@@ -732,3 +732,7 @@
 #tg-messages .hist-date { grid-column:3; grid-row:1; padding-top:5px; }
 #tg-messages .hist-body { grid-column:2; grid-row:1; padding:4px 0 0; overflow-wrap:anywhere; }
 @media (max-width:480px) { #tg-messages .hist-item { grid-template-columns:28px minmax(0,1fr); gap:3px 10px; } #tg-messages .hist-date { grid-column:2; grid-row:2; padding:0; } }
+
+/* Acknowledgement is shown only after the server accepts a change. */
+.save-confirmed { position:relative; overflow:visible; }
+.save-confirmed::after { content:'✓'; position:absolute; top:-7px; right:-7px; width:18px; height:18px; display:grid; place-items:center; border-radius:50%; background:#0d9488; color:white; font:700 12px/1 sans-serif; box-shadow:0 0 0 2px white; }

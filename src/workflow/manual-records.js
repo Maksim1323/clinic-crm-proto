@@ -57,7 +57,7 @@ function save(s,kind,id,data,actor){
   if(kind==='patient'&&(!old||patientSearch.phoneKey(next.phone)!==patientSearch.phoneKey(old.phone))){
     const matches=patientSearch.duplicates(s,next.phone,id);if(matches.length&&!patientSearch.acknowledged(matches,data.acknowledgedDuplicates))return {status:409,data:{error:'Найдены карточки с таким телефоном. Проверьте совпадения перед сохранением.',code:'possible_duplicate',matches}};
   }
-  next.assigneeUserId=assignment;if(assignment)next[kind==='task'?'assignee':'admin']=s.staffUsers[assignment].name;next.id=id;next.version=old?old.version+1:1;if(kind==='task')next.employeeId=employeeFor(s,next.assignee);if(old?.legacyRecord)next.legacyRecord=old.legacyRecord;collection[id]=next;
+  next.assigneeUserId=assignment;if(assignment&&s.staffUsers[assignment])next[kind==='task'?'assignee':'admin']=s.staffUsers[assignment].name;next.id=id;next.version=old?old.version+1:1;if(kind==='task')next.employeeId=employeeFor(s,next.assignee);if(old?.legacyRecord)next.legacyRecord=old.legacyRecord;collection[id]=next;
   if(kind==='patient'&&data.createStageTask===true&&old&&old.stageNum!==next.stageNum){
     const taskId='t_'+crypto.randomUUID().replaceAll('-','');s.manualTasks[taskId]={id:taskId,version:1,title:'Проверить этап: '+({1:'Первичный приём',2:'Продажа плана лечения',3:'Лечение',4:'Профосмотр',5:'Потенциальный клиент'}[next.stageNum]),patientId:id,assignee:next.admin||'—',dueAt:null,due:'без срока',overdue:false,done:false,source:'Смена этапа',assigneeUserId:next.assigneeUserId||'',employeeId:employeeFor(s,next.admin)};
     if(actor)identity.audit(s,actor,'automatic_stage_task_created','task',taskId);
