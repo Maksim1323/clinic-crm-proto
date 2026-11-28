@@ -17,6 +17,7 @@ const aiSettings=require('./workflow/ai-settings');
 const patientSearch=require('./workflow/patient-search');
 const staffAssistant=require('./workflow/staff-assistant');
 const telegramPatient=require('./workflow/telegram-patient');
+const personalCardVisibility=require('./workflow/personal-card-visibility');
 const {isDeepStrictEqual}=require('node:util');
 
 function createServer(options={}) {
@@ -262,10 +263,10 @@ function createServer(options={}) {
         const q=new URL(req.url,'http://localhost').searchParams.get('q')||'';if(q.length>100)return fail(res,400,'Слишком длинный запрос.');
         return json(res,200,{items:await tx(s=>patientSearch.search(s,q))});
       }
-      if(req.method==='GET'&&pathname==='/api/manual')return json(res,200,await tx((s,u)=>manual.list(s,u)));
+      if(req.method==='GET'&&pathname==='/api/manual')return json(res,200,await tx((s,u)=>({...manual.list(s,u),user:identity.publicUser(u)})));
       if(req.method==='POST'&&pathname==='/api/manual/import'){const data=await body(req),result=await tx(state=>manual.importOne(state,data,actor));return json(res,result.status,result.data);}
       const manualMatch=pathname.match(/^\/api\/manual\/(patients|tasks)\/((?:p|t)_[a-f0-9]{32})$/);
-      if(req.method==='PUT'&&manualMatch){const data=await body(req),result=await tx(state=>manual.save(state,manualMatch[1]==='patients'?'patient':'task',manualMatch[2],data,actor));return json(res,result.status,result.data);}
+      if(req.method==='PUT'&&manualMatch){const data=await body(req),kind=manualMatch[1]==='patients'?'patient':'task';const result=await tx((state,u)=>{if(data?.personalVisibility!==undefined){if(kind!=='patient')return error(400,'Настройки доступны только для карточки.');const problem=personalCardVisibility.validate(data.personalVisibility,u);if(problem)return error(problem.startsWith('Недостаточно')?403:400,problem);}const saved=manual.save(state,kind,manualMatch[2],data,u);if(saved.status===200&&data?.personalVisibility!==undefined){personalCardVisibility.apply(u,manualMatch[2],data.personalVisibility);identity.audit(state,u,'preferences_updated','staff',u.id);saved.data.user=identity.publicUser(u);saved.data.personalVisibilityApplied=true;}return saved;});return json(res,result.status,result.data);}
       if(req.method==='POST'&&pathname==='/api/setup-webhook'){
         if(!tg||hookSecret.length<24)return fail(res,503,'Проверьте TELEGRAM_BOT_TOKEN и TELEGRAM_WEBHOOK_SECRET (не менее 24 символов).');
         if(!/^[A-Za-z0-9_-]{24,256}$/.test(hookSecret))return fail(res,503,'TELEGRAM_WEBHOOK_SECRET: только буквы, цифры, дефис и подчёркивание.');
@@ -279,7 +280,7 @@ function createServer(options={}) {
       }
       const match=pathname.match(/^\/api\/telegram\/conversations\/(-?\d{1,20})(?:\/(patient|send|take|resume|assign))?$/);if(!match)return fail(res,404,'Не найдено');
       const id=match[1],action=match[2];
-      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];return !c?error(404,'Чат не найден'):response(200,{id:c.id,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive:!!(autoEnabled&&tg&&c.mode==='waiting'&&!c.waitingPaused),...telegramPatient.view(c,u),patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,'tg_'+id)});});return json(res,result.status,result.data);}
+      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];return !c?error(404,'Чат не найден'):response(200,{id:c.id,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive:!!(autoEnabled&&tg&&c.mode==='waiting'&&!c.waitingPaused),...telegramPatient.view(c,u),patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,'tg_'+id)});});return json(res,result.status,result.data);}
       if(req.method==='POST'&&action==='assign'){const d=await body(req);if(typeof d.assigneeUserId!=='string')return fail(res,400,'Выберите сотрудника.');const r=await tx((s,u)=>{const c=s.conversations[id];if(!c)return error(404,'Чат не найден');if(d.assigneeUserId&&(!identity.VALID_ID.test(d.assigneeUserId)||!s.staffUsers[d.assigneeUserId]?.active))return error(400,'Выберите активного сотрудника.');c.assigneeUserId=d.assigneeUserId;identity.audit(s,u,'conversation_assigned','conversation',id);return response(200,{ok:true});});return json(res,r.status,r.data);}
       if(req.method==='POST'&&['take','resume'].includes(action)){
         const result=await tx(state=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
@@ -289,7 +290,7 @@ function createServer(options={}) {
           if(action==='resume'){c.mode='ai';c.handoff=null;}else{c.mode='assigned';if(!c.handoff)c.handoff={reason:'Сотрудник взял диалог в работу',summary:shortContext(c),at:new Date().toISOString()};}identity.audit(state,actor,action==='take'?'conversation_taken':'conversation_resumed','conversation',id);return response(200,{ok:true});});return json(res,result.status,result.data);
       }
       if(req.method==='POST'&&action==='patient'){
-        const data=await body(req);const result=await tx((state,u)=>{const problem=telegramPatient.validate(data,u);if(problem)return error(problem.startsWith('Недостаточно')?403:400,problem);const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
+        const data=await body(req);const result=await tx((state,u)=>{if(data?.personalVisibility!==undefined){const issue=personalCardVisibility.validate(data.personalVisibility,u);if(issue)return error(issue.startsWith('Недостаточно')?403:400,issue);}const problem=telegramPatient.validate(data,u);if(problem)return error(problem.startsWith('Недостаточно')?403:400,problem);const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
           const version=Number.isSafeInteger(c.patientVersion)?c.patientVersion:0;if(data.expectedVersion!==version)return error(409,'Карточка изменилась. Закройте окно и откройте заново, чтобы не потерять новые данные.');
           if(data.assigneeUserId!==undefined){if(data.expectedAssigneeUserId!==(c.assigneeUserId||''))return error(409,'Ответственный изменился. Закройте окно и откройте заново.');if(data.assigneeUserId&&(!state.staffUsers?.[data.assigneeUserId]?.active)&&(data.assigneeUserId!==(c.assigneeUserId||'')))return error(400,'Выберите активного сотрудника.');}
           const next={...(c.patient||{}),...Object.fromEntries(telegramPatient.core.map(k=>[k,data[k].trim()]))};const changed=telegramPatient.core.filter(k=>(c.patient?.[k]||'')!==next[k]);
@@ -299,7 +300,7 @@ function createServer(options={}) {
           const extraChanged=!isDeepStrictEqual(newExtra,c.patientExtra||{}),visibilityChanged=!isDeepStrictEqual(coreVis,c.patientVisibility||{})||!isDeepStrictEqual(extraVis,c.patientExtraVisibility||{});
           c.patient=next;if(data.extra!==undefined)c.patientExtra=newExtra;c.patientSources||={};changed.forEach(k=>{c.patientSources[k]={source:'staff',at:new Date().toISOString()};});if(data.visibility!==undefined){c.patientVisibility=coreVis;c.patientExtraVisibility=extraVis;}
           if(data.assigneeUserId!==undefined&&data.assigneeUserId!==(c.assigneeUserId||'')){c.assigneeUserId=data.assigneeUserId;identity.audit(state,u,'conversation_assigned','conversation',id);}
-          if(changed.length||extraChanged||visibilityChanged){c.patientVersion=version+1;identity.audit(state,u,'telegram_patient_updated','conversation',id);}return response(200,{...telegramPatient.view(c,u),patientSources:c.patientSources,patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,assigneeUserId:c.assigneeUserId||''});});return json(res,result.status,result.data);
+          if(changed.length||extraChanged||visibilityChanged){c.patientVersion=version+1;identity.audit(state,u,'telegram_patient_updated','conversation',id);}if(data.personalVisibility!==undefined){personalCardVisibility.apply(u,'tg_'+id,data.personalVisibility);identity.audit(state,u,'preferences_updated','staff',u.id);}return response(200,{...telegramPatient.view(c,u),patientSources:c.patientSources,patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,assigneeUserId:c.assigneeUserId||'',...(data.personalVisibility!==undefined?{user:identity.publicUser(u),personalVisibilityApplied:true}:{})});});return json(res,result.status,result.data);
       }
       if(req.method==='POST'&&action==='send'){
         if(!tg)return fail(res,503,'TELEGRAM_BOT_TOKEN не настроен.');const b=await body(req),text=typeof b.text==='string'?b.text.trim():'',key=String(b.requestId||'');if(!text||text.length>4096||!/^[a-zA-Z0-9_-]{16,100}$/.test(key))return fail(res,400,'Проверьте текст сообщения и идентификатор запроса.');

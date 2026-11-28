@@ -25,7 +25,7 @@
     </nav>
     <div class="header-right">
       <button type="button" class="badge" id="crm-assistant-btn" onclick="crmOpenAssistant()" style="display:none">ИИ-помощник</button>
-      <button type="button" class="badge" id="crm-prefs-btn" onclick="crmOpenPreferences()" style="display:none">Поля</button>
+      <button type="button" class="badge" id="crm-password-btn" onclick="crmOpenPassword()" style="display:none">Пароль</button>
       <button type="button" class="badge" id="crm-ai-btn" onclick="crmOpenAiSettings()" style="display:none">Настройки ИИ</button>
       <button type="button" class="badge" id="crm-staff-btn" onclick="crmOpenStaff()" style="display:none">Сотрудники</button>
       <button type="button" class="badge" id="crm-session-btn" onclick="crmSessionAction()">Войти</button>
@@ -71,9 +71,8 @@
                   <span class="badge" id="p-status-badge"></span>
                 </div>
                 <div class="patient-sub">
-                  Ответственный: <b id="p-admin">—</b>
-                  &nbsp;|&nbsp;
-                  Врач: <b id="p-doctor">—</b>
+                  <span id="p-admin-wrap">Ответственный: <b id="p-admin">—</b></span>
+                  <span id="p-doctor-wrap">&nbsp; Врач: <b id="p-doctor">—</b></span>
                 </div>
               </div>
             </div>
@@ -346,7 +345,7 @@
         <label class="field-visibility"><input type="checkbox" id="pf-show-note" /> Показывать в карточке</label>
         </div>
       </div>
-      <div id="patient-duplicates" style="font-size:12px"></div><p id="patient-save-error" role="alert" style="font-size:12px;color:#e11d48"></p>
+      <label class="form-check" style="margin-top:14px"><input type="checkbox" id="pf-apply-all" /> Применить выбранные поля ко всем моим карточкам</label><div id="patient-duplicates" style="font-size:12px"></div><p id="patient-save-error" role="alert" style="font-size:12px;color:#e11d48"></p>
       <div class="modal-actions">
         <button type="button" onclick="closePatientModal()">Отмена</button>
         <button type="button" id="patient-save-button" class="ok" onclick="savePatientCard()">Сохранить</button>
@@ -361,7 +360,7 @@
       <p id="crm-login-error" role="alert" style="font-size:13px;color:#e11d48;margin-top:8px"></p><div class="modal-actions"><button type="button" onclick="closeTelegramLogin()">Закрыть</button><button type="button" class="ok" id="crm-login-submit" onclick="tgLogin()">Войти</button></div>
     </div>
   </div>
-  <div class="modal-bg" id="crm-prefs-modal" onclick="if(event.target===this)crmClosePreferences()"><div class="modal wide"><h3>Отображение полей</h3><p style="font-size:12px;color:#64748b;margin:8px 0">Личная настройка. Доступ к полям определяется ролью, а галочки карточки могут дополнительно скрывать поля.</p><div id="crm-prefs-fields" class="form-grid"></div><p id="crm-prefs-error" role="alert"></p><div class="modal-actions"><button onclick="crmClosePreferences()">Отмена</button><button class="ok" onclick="crmSavePreferences()">Сохранить</button></div><hr style="margin:16px 0"><h3>Сменить пароль</h3><div class="form-grid"><div class="form-field"><label>Текущий пароль</label><input id="crm-old-password" type="password" autocomplete="current-password" /></div><div class="form-field"><label>Новый пароль (от 12 символов)</label><input id="crm-new-password" type="password" autocomplete="new-password" /></div></div><button type="button" class="badge" style="margin-top:8px" onclick="crmChangePassword()">Сменить пароль и выйти</button></div></div>
+  <div class="modal-bg" id="crm-password-modal" onclick="if(event.target===this)crmClosePassword()"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="crm-password-title"><h3 id="crm-password-title">Сменить пароль</h3><div class="form-grid"><div class="form-field"><label for="crm-old-password">Текущий пароль</label><input id="crm-old-password" type="password" autocomplete="current-password" /></div><div class="form-field"><label for="crm-new-password">Новый пароль (от 12 символов)</label><input id="crm-new-password" type="password" autocomplete="new-password" /></div></div><p id="crm-password-error" role="alert" style="color:#e11d48;font-size:12px"></p><div class="modal-actions"><button type="button" onclick="crmClosePassword()">Отмена</button><button type="button" class="ok" onclick="crmChangePassword()">Сменить пароль и выйти</button></div></div></div>
   <div class="modal-bg" id="crm-staff-modal" onclick="if(event.target===this)crmCloseStaff()"><div class="modal wide"><h3>Сотрудники</h3><div id="crm-staff-list"></div><h3 style="margin-top:16px">Добавить сотрудника</h3><div class="form-grid"><div class="form-field"><label>Имя</label><input id="staff-name" maxlength="100" /></div><div class="form-field"><label>Логин</label><input id="staff-login" maxlength="40" /></div><div class="form-field"><label>Временный пароль (от 12 символов)</label><input id="staff-password" type="password" autocomplete="new-password" /></div><div class="form-field"><label>Роль</label><select id="staff-role"><option value="administrator">Администратор</option><option value="curator">Куратор</option><option value="manager">Управляющий</option></select></div></div><p id="staff-error" role="alert" style="color:#e11d48;font-size:12px"></p><div class="modal-actions"><button onclick="crmCloseStaff()">Закрыть</button><button onclick="crmShowAudit()">Журнал</button><button class="ok" onclick="crmCreateStaff()">Добавить</button></div><div id="crm-audit-list" style="font-size:12px;white-space:pre-wrap;margin-top:8px"></div></div></div>
   <div class="modal-bg" id="crm-assistant-modal" onclick="if(event.target===this)crmCloseAssistant()"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="crm-assistant-title">
     <h3 id="crm-assistant-title">ИИ-помощник сотрудника</h3><p style="font-size:12px;color:#64748b;margin:8px 0">Поиск пациента, мои задачи, пересказ или предложение задачи по выбранному Telegram-диалогу. Пересказ и черновик передают последние сообщения выбранному ИИ-провайдеру. Только тестовые данные; проверяйте результат по оригиналу.</p>
@@ -412,7 +411,7 @@
         <div class="form-field"><label class="form-check"><input id="tg-pf-nospam" type="checkbox" /> Отказ от рассылок</label><label class="field-visibility"><input type="checkbox" id="tg-pf-show-nospam" aria-label="Показывать отказ от рассылок в карточке" /><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></label></div>
         <div class="form-field full"><label for="tg-pf-plan">План лечения</label><input id="tg-pf-plan" maxlength="300" placeholder="Не указан" /><label class="field-visibility"><input type="checkbox" id="tg-pf-show-plan" aria-label="Показывать план лечения в карточке" /><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></label></div>
         <div class="form-field full"><label for="tg-pf-note">Комментарий / заметка</label><textarea id="tg-pf-note" maxlength="5000" placeholder="Не указана"></textarea><label class="field-visibility"><input type="checkbox" id="tg-pf-show-note" aria-label="Показывать заметку в карточке" /><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></label></div>
-      </div><div id="tg-patient-duplicates" style="font-size:12px"></div><p id="tg-patient-error" role="alert" style="font-size:13px;color:#e11d48;margin-top:8px"></p>
+      </div><label class="form-check" style="margin-top:14px"><input type="checkbox" id="tg-pf-apply-all" /> Применить выбранные поля ко всем моим карточкам</label><div id="tg-patient-duplicates" style="font-size:12px"></div><p id="tg-patient-error" role="alert" style="font-size:13px;color:#e11d48;margin-top:8px"></p>
       <div class="modal-actions"><button type="button" onclick="tgClosePatient()">Отмена</button><button type="button" class="ok" id="tg-patient-save" onclick="tgSavePatient()">Сохранить</button></div>
     </div>
   </div>

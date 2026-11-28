@@ -9,7 +9,7 @@ const random=()=>crypto.randomBytes(32).toString('base64url');
 const hash=t=>crypto.createHash('sha256').update(t).digest('hex');
 function ensure(s){s.staffUsers||={};s.staffSessions||={};s.staffLoginFailures||={};s.audit||=[];}
 function audit(s,actor,action,type,id){ensure(s);s.audit.push({id:'a_'+crypto.randomUUID().replaceAll('-',''),at:new Date().toISOString(),actorId:actor.id,actorName:actor.name,action,type,resourceId:id||''});}
-function publicUser(u){return {id:u.id,login:u.login,name:u.name,role:u.role,active:u.active,preferences:u.preferences||{}};}
+function publicUser(u){return {id:u.id,login:u.login,name:u.name,role:u.role,active:u.active,preferences:u.preferences||{},cardDisplay:u.cardDisplay||{defaults:{},overrides:{}}};}
 function credentials(login,name,password){
   if(typeof login!=='string'||!/^[a-zA-Z0-9_.-]{3,40}$/.test(login))return 'Логин: 3–40 латинских букв, цифр, точка, дефис или подчёркивание.';
   if(typeof name!=='string'||!name.trim()||name.length>100)return 'Укажите имя сотрудника (до 100 символов).';

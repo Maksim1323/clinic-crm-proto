@@ -17,7 +17,7 @@ const STAGES = [
     const localVisibilityFields=['name','phone','age','gender','channel','admin','doctor','stage','bonuses','nps','nospam','inclinic','plan','note'];
     const localDefaultHidden=new Set(['gender','channel','nps','inclinic','note']);
     function cardFieldVisible(p,key){return typeof p?.visibility?.[key]==='boolean'?p.visibility[key]:!localDefaultHidden.has(key);}
-    function localFieldVisible(p,key){return (window.crmFieldAllowed?window.crmFieldAllowed(key):true) && cardFieldVisible(p,key);}
+    function localFieldVisible(p,key){return window.crmCardFieldVisible?window.crmCardFieldVisible(key,p?.id||patientDraftId,p?.visibility,!localDefaultHidden.has(key)):cardFieldVisible(p,key);}
     function readLocalVisibility(){return Object.fromEntries(localVisibilityFields.map(key=>[key,document.getElementById('pf-show-'+key).checked]));}
 
 
@@ -32,7 +32,7 @@ const STAGES = [
     window.crmClearManual=function(){window.crmResolveImportDuplicate?.(false);manualReady=false;++manualRevision;DB.patients={};DB.inboxOrder=[];TASKS=[];currentPatientId=null;clearTimeout(searchTimer);++searchSequence;document.getElementById('patient-search').value='';document.getElementById('patient-search-results').replaceChildren();document.getElementById('patient-search-results').style.display='none';closePatientModal();closeTaskModal();document.getElementById('history-feed').replaceChildren();document.getElementById('pr-linked-tasks').replaceChildren();document.getElementById('task-staff-options').replaceChildren();document.getElementById('demo-patient-col').style.display='none';document.getElementById('comms-empty').style.display='';renderInbox();renderTasks();renderKanban();};
     window.crmRefreshManual=async function(){
       const revision=manualRevision,seq=++manualFetchSeq,data=await window.crmApi('/api/manual');if(revision!==manualRevision||seq<manualAppliedSeq)return;manualAppliedSeq=seq;
-      window.crmStaff=data.staff||[];const staff=document.getElementById('task-staff-options');staff.replaceChildren();(data.employees||[]).forEach(e=>staff.append(new Option(e.name,e.name)));
+      if(data.user)window.crmUpdateUser(data.user);window.crmStaff=data.staff||[];const staff=document.getElementById('task-staff-options');staff.replaceChildren();(data.employees||[]).forEach(e=>staff.append(new Option(e.name,e.name)));
       DB.patients=Object.fromEntries(data.patients.map(p=>[p.id,p]));DB.inboxOrder=data.patients.map(p=>p.id).reverse();TASKS=data.tasks.slice().reverse();manualReady=true;
       renderInbox();renderTasks();renderKanban();
       if(currentPatientId && DB.patients[currentPatientId] && !(window.tgHasSelectedChat&&window.tgHasSelectedChat()))renderPatient(currentPatientId,false);
@@ -130,7 +130,7 @@ const STAGES = [
       }
       const shownPatient=patientModalMode==='edit'?DB.patients[currentPatientId]:null;
       window.crmFillStaff(document.getElementById('pf-assignee-user'),shownPatient?.assigneeUserId||'');
-      localVisibilityFields.forEach(key=>{document.getElementById('pf-show-'+key).checked=cardFieldVisible(shownPatient,key);});
+      localVisibilityFields.forEach(key=>{document.getElementById('pf-show-'+key).checked=localFieldVisible(shownPatient,key);});document.getElementById('pf-apply-all').checked=false;
       modal.classList.add('open');
       setTimeout(() => document.getElementById('pf-name').focus(), 50);
     }
@@ -146,13 +146,13 @@ const STAGES = [
       const creating=patientModalMode==='create',id=creating?patientDraftId:document.getElementById('pf-id').value;
       const old=creating?null:DB.patients[id];if(!creating&&!old){showManualError('patient-save-error','Карточка недоступна.');return;}
       const ch=document.getElementById('pf-channel').value,meta=CHANNEL_META[ch]||CHANNEL_META.call,gender=document.getElementById('pf-gender').value,npsRaw=document.getElementById('pf-nps').value;
-      const p={...(old||{}),id,name,phone,visibility:readLocalVisibility(),age:document.getElementById('pf-age').value.trim()||'—',gender:gender||'',emoji:gender==='female'?'👩':gender==='male'?'👨':'👤',channelIcon:meta.icon,channelLabel:meta.label,timeLabel:old?.timeLabel||'сейчас',unread:old?.unread||0,statusInClinic:document.getElementById('pf-inclinic').checked,admin:document.getElementById('pf-admin').value.trim()||'—',doctor:document.getElementById('pf-doctor').value.trim()||'—',stageNum:parseInt(document.getElementById('pf-stage').value,10)||1,stageTotal:5,noSpam:document.getElementById('pf-nospam').checked,bonuses:parseInt(document.getElementById('pf-bonuses').value,10)||0,nps:npsRaw===''?null:parseInt(npsRaw,10),preview:old?.preview||'Новая карточка',createdAt:old?.createdAt||new Date().toLocaleDateString('ru-RU'),plan:document.getElementById('pf-plan').value.trim(),note:document.getElementById('pf-note').value.trim(),history:[...(old?.history||[])]};
+      const p={...(old||{}),id,name,phone,visibility:old?.visibility||{},age:document.getElementById('pf-age').value.trim()||'—',gender:gender||'',emoji:gender==='female'?'👩':gender==='male'?'👨':'👤',channelIcon:meta.icon,channelLabel:meta.label,timeLabel:old?.timeLabel||'сейчас',unread:old?.unread||0,statusInClinic:document.getElementById('pf-inclinic').checked,admin:document.getElementById('pf-admin').value.trim()||'—',doctor:document.getElementById('pf-doctor').value.trim()||'—',stageNum:parseInt(document.getElementById('pf-stage').value,10)||1,stageTotal:5,noSpam:document.getElementById('pf-nospam').checked,bonuses:parseInt(document.getElementById('pf-bonuses').value,10)||0,nps:npsRaw===''?null:parseInt(npsRaw,10),preview:old?.preview||'Новая карточка',createdAt:old?.createdAt||new Date().toLocaleDateString('ru-RU'),plan:document.getElementById('pf-plan').value.trim(),note:document.getElementById('pf-note').value.trim(),history:[...(old?.history||[])]};
       p.assigneeUserId=document.getElementById('pf-assignee-user').value;
       if(window.crmUser?.role==='administrator'){delete p.plan;delete p.bonuses;}
       p.history.unshift({type:'system',icon:creating?'📋':'✏️',title:creating?'Карточка создана':'Карточка обновлена',date:nowLabel(),body:creating?'Пациент добавлен в CRM':'Данные пациента изменены'});
       if(creating&&p.note)p.history.unshift({type:'note',icon:'📝',title:'Заметка',date:nowLabel(),body:escapeHtml(p.note)});
       patientSaving=true;document.getElementById('patient-save-button').disabled=true;showManualError('patient-save-error','');
-      try{await window.crmApi('/api/manual/patients/'+id,'PUT',{record:p,expectedVersion:patientEditVersion,acknowledgedDuplicates});await window.crmRefreshManual();closePatientModal();showView('comms');selectPatient(id);toast('Карточка сохранена');}
+      try{const values=readLocalVisibility();if(window.crmUser?.role==='administrator'){delete values.plan;delete values.bonuses;}const result=await window.crmApi('/api/manual/patients/'+id,'PUT',{record:p,expectedVersion:patientEditVersion,acknowledgedDuplicates,personalVisibility:{all:document.getElementById('pf-apply-all').checked,values}});if(!result.personalVisibilityApplied){showManualError('patient-save-error','Карточка сохранена, но настройки отображения не применены. Дождитесь окончания обновления сайта и откройте карточку заново.');await window.crmRefreshManual();return;}window.crmUpdateUser(result.user);await window.crmRefreshManual();closePatientModal();showView('comms');selectPatient(id);toast('Карточка сохранена');}
       catch(e){if(e.message!=='session_changed'){showManualError('patient-save-error',e.message);if(e.code==='possible_duplicate'){const phoneAtReview=phone;window.crmShowDuplicates('patient-duplicates',e.details.matches,ids=>{if(document.getElementById('pf-phone').value.trim()!==phoneAtReview){showManualError('patient-save-error','Телефон изменён. Проверьте совпадения заново.');document.getElementById('patient-duplicates').replaceChildren();return;}savePatientCard(ids);});}}}
       finally{patientSaving=false;document.getElementById('patient-save-button').disabled=false;}
     }
@@ -257,11 +257,13 @@ const STAGES = [
         statusEl.textContent = 'не в клинике';
       }
 
+      document.getElementById('p-name').style.display=localFieldVisible(p,'name')?'':'none';document.getElementById('p-emoji').textContent=localFieldVisible(p,'name')?p.emoji:'👤';
+      document.getElementById('p-age').style.display=localFieldVisible(p,'age')?'':'none';document.getElementById('p-status-badge').style.display=localFieldVisible(p,'inclinic')?'':'none';document.getElementById('p-admin-wrap').style.display=localFieldVisible(p,'admin')?'':'none';document.getElementById('p-doctor-wrap').style.display=localFieldVisible(p,'doctor')?'':'none';document.querySelector('#patient-header .patient-stage').style.display=localFieldVisible(p,'stage')?'':'none';
       const badges = document.getElementById('p-badges');
       let bhtml = '';
-      if (p.noSpam) bhtml += '<div class="flag-pulse badge rose">🚩 Отказ от рассылок</div>';
-      if (p.bonuses > 0) bhtml += `<div class="badge amber">💰 ${p.bonuses.toLocaleString('ru-RU')} ₽</div>`;
-      if (p.nps != null) bhtml += `<div class="badge sky">⭐ NPS ${p.nps}</div>`;
+      if (p.noSpam && localFieldVisible(p,'nospam')) bhtml += '<div class="flag-pulse badge rose">🚩 Отказ от рассылок</div>';
+      if (p.bonuses > 0 && localFieldVisible(p,'bonuses')) bhtml += `<div class="badge amber">💰 ${p.bonuses.toLocaleString('ru-RU')} ₽</div>`;
+      if (p.nps != null && localFieldVisible(p,'nps')) bhtml += `<div class="badge sky">⭐ NPS ${p.nps}</div>`;
       badges.innerHTML = bhtml || '<span style="font-size:12px;color:#cbd5e1">нет меток</span>';
 
       const feed = document.getElementById('history-feed');
