@@ -721,6 +721,7 @@
 #tg-messages .hist-item { display:grid; grid-template-columns:28px minmax(0,1fr) auto; gap:10px; align-items:start; padding:4px 0; background:transparent; border:0; border-radius:0; }
 #tg-messages .hist-top { display:contents; }
 #tg-messages .hist-icon { grid-column:1; grid-row:1; }
+#tg-messages .tg-ai-message-icon { width:24px; height:24px; display:block; object-fit:contain; }
 #tg-messages .hist-date { grid-column:3; grid-row:1; padding-top:5px; }
 #tg-messages .hist-body { grid-column:2; grid-row:1; padding:4px 0 0; overflow-wrap:anywhere; }
 @media (max-width:480px) { #tg-messages .hist-item { grid-template-columns:28px minmax(0,1fr); gap:3px 10px; } #tg-messages .hist-date { grid-column:2; grid-row:2; padding:0; } }
