@@ -74,7 +74,12 @@ test('Кнопки Telegram работают без системных диал�
   for(let i=0;i<100 && !d.getElementById('tg-handoff-status').textContent.includes('Нужен человек');i++) await new Promise(r=>setTimeout(r,10));
   assert.equal(d.getElementById('demo-patient-col').style.display,'none');assert.notEqual(d.getElementById('tg-patient-col').style.display,'none');
   assert.equal(d.querySelectorAll('#inbox-list .sidebar-item.active').length,1);
-  await w.tgSelect('123');w.showView('tasks');w.showView('comms');assert.notEqual(d.getElementById('tg-patient-col').style.display,'none');
+  await w.tgSelect('123');
+  assert.equal(d.querySelector('#tg-patient-col .history-head'),null,'заголовок переписки и техническая плашка убраны');
+  const messages=d.getElementById('tg-messages');assert.ok(messages.querySelectorAll('.hist-item').length>=2);assert.equal(messages.querySelector('.hist-title'),null,'подписи отправителей не выводятся');
+  assert.match(messages.textContent,/Позовите администратора/,'переписка сохранена');assert.ok(messages.querySelector('.hist-date').textContent,'время сообщений сохранено');
+  assert.equal(w.getComputedStyle(messages.querySelector('.hist-item')).backgroundColor,'rgba(0, 0, 0, 0)','сообщение без фоновой плашки');
+  w.showView('tasks');w.showView('comms');assert.notEqual(d.getElementById('tg-patient-col').style.display,'none');
   assert.match(d.getElementById('tg-handoff-status').textContent,/Нужен человек.*ИИ может отвечать/);
   w.showView('tasks');w.addDemoTask();d.getElementById('task-title').value='Проверить обращение';d.getElementById('task-assignee').value='Сотрудник';d.getElementById('task-patient').value='tg_123';await w.saveTask();
   const taskList=await(await fetch(base+'/api/manual',{headers})).json();assert.equal(taskList.tasks[0].patientId,'tg_123');assert.equal(taskList.tasks[0].assignee,'Сотрудник');

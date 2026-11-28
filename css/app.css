@@ -725,3 +725,11 @@
 .tg-header-fields .profile-row { align-items:flex-start; }
 .tg-header-card #tg-status:empty { display:none; }
 @media (max-width:700px) { .tg-card-main { flex-wrap:wrap; } .tg-card-actions { align-items:flex-start; } .tg-card-badges { justify-content:flex-start; } .tg-header-card { padding:16px; max-height:45vh; } .tg-card-avatar { width:44px; height:44px; flex-basis:44px; border-radius:13px; } }
+
+/* Переписка Telegram без отдельных плашек и подписей. */
+#tg-messages .hist-item { display:grid; grid-template-columns:28px minmax(0,1fr) auto; gap:10px; align-items:start; padding:4px 0; background:transparent; border:0; border-radius:0; }
+#tg-messages .hist-top { display:contents; }
+#tg-messages .hist-icon { grid-column:1; grid-row:1; }
+#tg-messages .hist-date { grid-column:3; grid-row:1; padding-top:5px; }
+#tg-messages .hist-body { grid-column:2; grid-row:1; padding:4px 0 0; overflow-wrap:anywhere; }
+@media (max-width:480px) { #tg-messages .hist-item { grid-template-columns:28px minmax(0,1fr); gap:3px 10px; } #tg-messages .hist-date { grid-column:2; grid-row:2; padding:0; } }
