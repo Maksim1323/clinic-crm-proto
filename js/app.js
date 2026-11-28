@@ -35,7 +35,7 @@ const STAGES = [
       if(data.user)window.crmUpdateUser(data.user);window.crmStaff=data.staff||[];const staff=document.getElementById('task-staff-options');staff.replaceChildren();(data.employees||[]).forEach(e=>staff.append(new Option(e.name,e.name)));
       DB.patients=Object.fromEntries(data.patients.map(p=>[p.id,p]));DB.inboxOrder=data.patients.map(p=>p.id).reverse();TASKS=data.tasks.slice().reverse();manualReady=true;
       renderInbox();renderTasks();renderKanban();
-      if(currentPatientId && DB.patients[currentPatientId] && !(window.tgHasSelectedChat&&window.tgHasSelectedChat()))renderPatient(currentPatientId,false);
+      if(currentPatientId && !DB.patients[currentPatientId]){currentPatientId=null;closePatientModal();document.getElementById('demo-patient-col').style.display='none';if(!window.tgHasSelectedChat?.())document.getElementById('comms-empty').style.display='';}else if(currentPatientId && !(window.tgHasSelectedChat&&window.tgHasSelectedChat()))renderPatient(currentPatientId,false);
     };
     function legacySnapshot(){
       let patients=[],tasks=[];const a=localStorage.getItem(STORAGE_KEY),b=localStorage.getItem(taskKey);
@@ -131,12 +131,27 @@ const STAGES = [
       const shownPatient=patientModalMode==='edit'?DB.patients[currentPatientId]:null;
       window.crmFillStaff(document.getElementById('pf-assignee-user'),shownPatient?.assigneeUserId||'');
       localVisibilityFields.forEach(key=>{document.getElementById('pf-show-'+key).checked=localFieldVisible(shownPatient,key);});document.getElementById('pf-apply-all').checked=false;
-      modal.classList.add('open');
+      document.getElementById('patient-delete-open').style.display=patientModalMode==='edit'&&window.crmUser?.role!=='administrator'?'':'none';modal.classList.add('open');
       setTimeout(() => document.getElementById('pf-name').focus(), 50);
     }
 
     function closePatientModal() {
-      document.getElementById('patient-modal').classList.remove('open');document.getElementById('patient-duplicates').replaceChildren();
+      closeDeletePatient(true);document.getElementById('patient-modal').classList.remove('open');document.getElementById('patient-duplicates').replaceChildren();
+    }
+
+    let deletePreview=null,deleteSequence=0,patientDeleting=false;
+    async function openDeletePatient(){
+      const id=document.getElementById('pf-id').value;if(!requireManual()||patientModalMode!=='edit'||!id||patientSaving||patientDeleting)return;
+      const seq=++deleteSequence;deletePreview=null;document.getElementById('patient-delete-details').textContent='Загрузка…';document.getElementById('patient-delete-error').textContent='';document.getElementById('patient-delete-confirm').disabled=true;document.getElementById('patient-delete-modal').classList.add('open');
+      try{const info=await window.crmApi('/api/manual/patients/'+encodeURIComponent(id)+'/delete');if(seq!==deleteSequence)return;deletePreview=info;document.getElementById('patient-delete-details').textContent=(info.name||'Без имени')+(info.phone?' · '+info.phone:'')+' — связанных задач: '+info.taskCount+'.';document.getElementById('patient-delete-confirm').disabled=false;}
+      catch(e){if(seq===deleteSequence&&e.message!=='session_changed')document.getElementById('patient-delete-error').textContent=e.message;}
+    }
+    function closeDeletePatient(force=false){if(patientDeleting&&!force)return;++deleteSequence;deletePreview=null;document.getElementById('patient-delete-modal').classList.remove('open');}
+    async function confirmDeletePatient(){
+      if(!deletePreview||patientDeleting||!requireManual())return;const snapshot=deletePreview,seq=deleteSequence;patientDeleting=true;document.getElementById('patient-delete-cancel').disabled=true;document.getElementById('patient-delete-confirm').disabled=true;document.getElementById('patient-delete-error').textContent='';
+      try{const result=await window.crmApi('/api/manual/patients/'+encodeURIComponent(snapshot.id)+'/delete','POST',{confirm:true,expectedVersion:snapshot.version,tasksDigest:snapshot.tasksDigest});if(seq!==deleteSequence)return;closePatientModal();clearTimeout(searchTimer);++searchSequence;document.getElementById('patient-search').value='';document.getElementById('patient-search-results').replaceChildren();document.getElementById('patient-search-results').style.display='none';if(currentPatientId===snapshot.id){currentPatientId=null;document.getElementById('demo-patient-col').style.display='none';if(!window.tgHasSelectedChat?.())document.getElementById('comms-empty').style.display='';}await window.crmRefreshManual();toast('Карточка удалена. Задачи сохранены: '+result.detachedTasks);}
+      catch(e){if(seq===deleteSequence&&e.message!=='session_changed')document.getElementById('patient-delete-error').textContent=e.message;}
+      finally{patientDeleting=false;document.getElementById('patient-delete-cancel').disabled=false;}
     }
 
     async function savePatientCard(acknowledgedDuplicates=[]) {
@@ -346,7 +361,7 @@ const STAGES = [
 
     }
 
-    function selectPatient(id) { if (window.tgShowDemo) window.tgShowDemo(); renderPatient(id); }
+    function selectPatient(id) { closePatientModal();if (window.tgShowDemo) window.tgShowDemo(); renderPatient(id); }
 
     function renderKanban() {
       const byStage = { 1: [], 2: [], 3: [], 4: [], 5: [] };

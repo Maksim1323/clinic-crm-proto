@@ -44,6 +44,7 @@ function save(s,kind,id,data,actor){
   if(!data||typeof data!=='object'||Array.isArray(data))return bad(400,'Некорректный запрос');
   const collection=kind==='patient'?s.manualPatients:s.manualTasks,old=collection[id],expected=data.expectedVersion;
   if(old ? !Number.isSafeInteger(expected)||expected!==old.version : expected!==null)return bad(409,'Запись изменилась или уже существует. Скопируйте несохранённый текст, откройте её заново и повторите.');
+  if(kind==='patient'&&!old&&s.manualDeletedPatients?.[id])return bad(409,'Карточка была удалена. Создайте новую карточку.');
   if(!data.record||typeof data.record!=='object'||Array.isArray(data.record))return bad(400,'Проверьте данные.');
   let record=data.record;
   if(kind==='patient'&&actor?.role==='administrator'){
@@ -64,6 +65,21 @@ function save(s,kind,id,data,actor){
   if(actor)identity.audit(s,actor,old?'record_updated':'record_created',kind,id);
   return ok({record:kind==='task'?{...publicRecord(next,actor),patient:patientName(s,next.patientId)}:publicRecord(next,actor)});
 }
+function deletionPreview(s,id){
+  ensure(s);if(!/^p_[a-f0-9]{32}$/.test(id))return bad(400,'Неверный идентификатор карточки.');
+  const patient=s.manualPatients[id];if(!patient)return bad(404,'Карточка не найдена.');
+  const tasks=Object.values(s.manualTasks).filter(t=>t.patientId===id).map(t=>[t.id,t.version]).sort((a,b)=>a[0].localeCompare(b[0]));
+  const tasksDigest=crypto.createHash('sha256').update(JSON.stringify(tasks)).digest('hex');
+  return ok({id,name:patient.name,phone:patient.phone,version:patient.version,taskCount:tasks.length,tasksDigest});
+}
+function deletePatient(s,id,data,actor){
+  if(!data||data.confirm!==true||!Number.isSafeInteger(data.expectedVersion)||typeof data.tasksDigest!=='string'||!/^[a-f0-9]{64}$/.test(data.tasksDigest))return bad(400,'Подтвердите удаление карточки.');
+  const preview=deletionPreview(s,id);if(preview.status!==200)return preview;
+  if(preview.data.version!==data.expectedVersion||preview.data.tasksDigest!==data.tasksDigest)return bad(409,'Карточка или связанные задачи изменились. Откройте подтверждение заново.');
+  for(const task of Object.values(s.manualTasks))if(task.patientId===id){task.patientId='';task.version=(Number.isSafeInteger(task.version)?task.version:0)+1;identity.audit(s,actor,'task_detached_after_patient_delete','task',task.id);}
+  delete s.manualPatients[id];s.manualDeletedPatients||={};s.manualDeletedPatients[id]={at:new Date().toISOString()};identity.audit(s,actor,'patient_deleted','patient',id);
+  return ok({deleted:true,detachedTasks:preview.data.taskCount});
+}
 function importOne(s,data,actor){
   if(actor?.role==='administrator')return bad(403,'Импорт старых карточек и задач доступен куратору или управляющему.');
   ensure(s);if(!data||!['patient','task'].includes(data.kind)||typeof data.scope!=='string'||!/^[a-f0-9]{32}$/.test(data.scope)||typeof data.legacyId!=='string'||!data.legacyId||data.legacyId.length>200)return bad(400,'Некорректные данные импорта.');
@@ -81,4 +97,4 @@ function importOne(s,data,actor){
   collection[id].legacyRecord=data.record;
   return ok({status:'imported',id});
 }
-module.exports={list,save,importOne};
+module.exports={list,save,importOne,deletionPreview,deletePatient};

@@ -347,6 +347,7 @@
       </div>
       <label class="form-check" style="margin-top:14px"><input type="checkbox" id="pf-apply-all" /> Применить выбранные поля ко всем моим карточкам</label><div id="patient-duplicates" style="font-size:12px"></div><p id="patient-save-error" role="alert" style="font-size:12px;color:#e11d48"></p>
       <div class="modal-actions">
+        <button type="button" id="patient-delete-open" onclick="openDeletePatient()" style="display:none;color:#be123c;margin-right:auto">Удалить карточку</button>
         <button type="button" onclick="closePatientModal()">Отмена</button>
         <button type="button" id="patient-save-button" class="ok" onclick="savePatientCard()">Сохранить</button>
       </div>
@@ -354,6 +355,7 @@
   </div>
 
   
+  <div class="modal-bg" id="patient-delete-modal" role="dialog" aria-modal="true" aria-labelledby="patient-delete-title" onclick="if(event.target===this)closeDeletePatient()"><div class="modal"><h3 id="patient-delete-title">Удалить карточку?</h3><p id="patient-delete-details" style="font-size:13px;color:#475569;margin-top:12px">Загрузка…</p><p style="font-size:12px;color:#64748b;margin-top:8px">Карточка и её история будут удалены. Связанные задачи сохранятся без привязки. Это действие нельзя отменить в интерфейсе.</p><p id="patient-delete-error" role="alert" style="font-size:12px;color:#e11d48;margin-top:8px"></p><div class="modal-actions"><button type="button" id="patient-delete-cancel" onclick="closeDeletePatient()">Отмена</button><button type="button" class="ok" id="patient-delete-confirm" onclick="confirmDeletePatient()" disabled>Удалить</button></div></div></div>
   <div class="modal-bg" id="tg-login-modal" role="dialog" aria-modal="true" aria-labelledby="tg-login-title">
     <div class="modal wide"><h3 id="tg-login-title">Вход в CRM</h3><p id="login-hint" style="font-size:13px;color:#64748b;margin:8px 0">Войдите под личной учётной записью.</p>
       <div class="form-grid"><div class="form-field" id="bootstrap-key-wrap" style="display:none"><label for="tg-admin-token">Ключ ADMIN_TOKEN для первоначальной настройки</label><input id="tg-admin-token" type="password" autocomplete="off" /></div><div class="form-field" id="bootstrap-name-wrap" style="display:none"><label for="crm-login-name">Ваше имя</label><input id="crm-login-name" maxlength="100" /></div><div class="form-field"><label for="crm-login-username">Логин</label><input id="crm-login-username" autocomplete="username" /></div><div class="form-field"><label for="crm-login-password">Пароль</label><input id="crm-login-password" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter'){event.preventDefault();tgLogin()}" /></div></div>
