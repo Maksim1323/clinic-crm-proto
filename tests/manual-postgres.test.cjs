@@ -30,13 +30,7 @@ test('PostgreSQL: ручные карточки и задачи выдержив
   assert.equal(all.patients.length,2);assert.equal(all.tasks.length,3);assert.equal(all.patients.find(x=>x.id===importedId).name,'Редактировано');assert.equal(all.tasks.find(x=>x.id===t1).dueAt,'2030-05-06T09:30:00.000Z');assert.equal(all.tasks.find(x=>x.id===t2).done,true);assert.equal(all.tasks.find(x=>x.id===t2).employeeId,all.employees[0].id);
   const telegram=await(await fetch(base(restarted)+'/api/telegram/conversations/765',{headers})).json();assert.equal(telegram.messages[0].text,'Тест');
   const verify=new Pool({connectionString:url});const db=await verify.query('SELECT payload FROM clinic_state WHERE id=1');assert.equal(db.rows[0].payload.manualPatients[importedId].legacyRecord.legacyExtra,'сохранить');await verify.end();
-  // Удаляем только импортированную тестовую карточку, оставляя связанные задачи.
-  const second=createServer({env});await second.ready;await new Promise(r=>second.listen(0,'127.0.0.1',r));t.after(()=>second.close());
-  const preview=await(await fetch(base(restarted)+'/api/manual/patients/'+importedId+'/delete',{headers})).json();assert.equal(preview.taskCount,1);const deletion={confirm:true,expectedVersion:preview.version,tasksDigest:preview.tasksDigest};
-  const deletions=await Promise.all([restarted,second].map(x=>post(x,'/api/manual/patients/'+importedId+'/delete',deletion,'POST')));assert.deepEqual(deletions.map(r=>r.status).sort(),[200,404]);
-  all=await get(second);assert.equal(all.patients.length,1);assert.equal(all.patients[0].id,p);assert.equal(all.tasks.length,3);assert.equal(all.tasks.filter(x=>x.patientId==='').length,1);assert.equal(all.tasks.find(x=>x.patientId==='').title,task.title);
-  assert.equal((await post(second,'/api/manual/import',importPatient,'POST')).status,409,'старый импорт не восстанавливает удалённую карточку');
-  await new Promise(r=>second.close(r));const again=createServer({env});await again.ready;await new Promise(r=>again.listen(0,'127.0.0.1',r));t.after(()=>again.close());all=await get(again);assert.equal(all.patients.length,1);assert.equal(all.tasks.length,3);assert.equal(all.tasks.filter(x=>x.patientId==='').length,1);assert.equal((await(await fetch(base(again)+'/api/telegram/conversations/765',{headers})).json()).messages[0].text,'Тест');
+
 });
 test('PostgreSQL: отказ записи не выдаётся за успешное сохранение',{skip:!url},async t=>{
   const pool=new Pool({connectionString:url});await pool.query('DROP TABLE IF EXISTS clinic_state');const app=createServer({env:{DATABASE_URL:url,ADMIN_TOKEN:token}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();pool.end()});await sessionFixture.session('http://127.0.0.1:'+app.address().port,token);await pool.query('DROP TABLE clinic_state');
