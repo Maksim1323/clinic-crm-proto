@@ -140,17 +140,17 @@
     catch(e){if(e.message!=='session_changed'){if(chat===currentChat)status(e.message);toast(e.message);}}
     finally{isResuming=false;updateButtons();}
   };
-  let selectedPatient=null, selectedSources={}, selectedVisibility={}, selectedPatientVersion=0, patientEditChat=null, patientEditVersion=0, patientEditAssignee='', isSavingPatient=false;
-  const tgVisibilityFields=['name','phone','age','gender','channel','admin','doctor','stage','bonuses','nps','nospam','inclinic','plan','note'];
+  let selectedPatient=null, selectedSources={}, selectedVisibility={}, selectedPatientVersion=0, patientEditChat=null, patientEditVersion=0, patientEditAssignee='', patientEditAdmin='', isSavingPatient=false;
+  const tgVisibilityFields=['phone','age','gender','admin','doctor','stage','bonuses','nospam','plan','note'];
   const tgDefaultHidden=new Set(['gender','channel','nps','inclinic','note']);
   function tgVisible(key,visibility){return (typeof visibility[key]==='boolean'?visibility[key]:!tgDefaultHidden.has(key))&&window.crmFieldAllowed(key);}
   function renderTgPatient(patient,sources={},version=0,visibility={}) {
     selectedPatient=patient;selectedSources=sources;selectedPatientVersion=version;selectedVisibility=visibility;
     el('tg-chat-name').textContent=patient?.name||selectedChatName||'Выберите диалог';
     for(const [key,empty] of [['phone','Не указан'],['admin','Не указан'],['doctor','Не указан']]){const assignee=key==='admin' && selectedAssigneeId?window.crmStaff.find(u=>u.id===selectedAssigneeId):null;el('tg-patient-'+key).textContent=(key==='admin' && selectedAssigneeId ? (assignee?.active ? assignee.name : 'Неактивный сотрудник') : patient?.[key]) || empty;el('tg-patient-'+key).closest('.profile-row').style.display=tgVisible(key,visibility)?'':'none';}
-    const stageLabels={1:'Первичный приём',2:'Продажа плана лечения',3:'Лечение',4:'Профосмотр',5:'Потенциальный клиент'},channels={tg:'Telegram',call:'Звонок',vk:'ВКонтакте',email:'Сайт / Email',mis:'МИС'};
-    const values={age:patient?.age||'Не указан',gender:({male:'Мужской',female:'Женский'}[patient?.gender]||'Не указан'),channel:channels[patient?.channel??'tg']||'Не указан',stage:stageLabels[patient?.stageNum]||'Не указан',bonuses:patient?.bonuses==null?'Не указаны':String(patient.bonuses)+' ₽',nps:patient?.nps==null?'Не указан':'NPS '+String(patient.nps),nospam:'Отказ от рассылок',inclinic:'В клинике',plan:patient?.plan||'Не указан',note:patient?.note||'Не указана'};
-    for(const [key,value] of Object.entries(values)){const present=key==='age'?!!patient?.age:key==='bonuses'?patient?.bonuses!=null:key==='nps'?patient?.nps!=null:key==='nospam'?!!patient?.noSpam:key==='inclinic'?!!patient?.statusInClinic:true;el('tg-patient-'+key).textContent=value;el('tg-patient-'+key).closest('.profile-row').style.display=tgVisible(key,visibility)&&present?'':'none';}
+    const stageLabels={1:'Первичный приём',2:'Продажа плана лечения',3:'Лечение',4:'Профосмотр',5:'Потенциальный клиент'};
+    const values={age:patient?.age||'Не указан',gender:({male:'Мужской',female:'Женский'}[patient?.gender]||'Не указан'),stage:stageLabels[patient?.stageNum]||'Не указан',bonuses:patient?.bonuses==null?'Не указаны':String(patient.bonuses)+' ₽',nospam:'Отказ от рассылок',plan:patient?.plan||'Не указан',note:patient?.note||'Не указана'};
+    for(const [key,value] of Object.entries(values)){const present=key==='age'?!!patient?.age:key==='bonuses'?patient?.bonuses!=null:key==='nospam'?!!patient?.noSpam:true;el('tg-patient-'+key).textContent=value;el('tg-patient-'+key).closest('.profile-row').style.display=tgVisible(key,visibility)&&present?'':'none';}
     const stage=Number(patient?.stageNum),validStage=Number.isInteger(stage)&&stage>=1&&stage<=5;el('tg-stage-number').textContent=validStage?stage+' · ':'';el('tg-stage-count').textContent=validStage?stage+' из 5':'';el('tg-stage-indicator').style.display=validStage?'':'none';el('tg-stage-fill').style.width=validStage?(stage*20)+'%':'0%';
     document.querySelector('.tg-header-fields .form-field[data-tg-field="admin"]').style.display=tgVisible('admin',visibility)?'':'none';
     for(const key of ['name','phone']) {
@@ -161,11 +161,11 @@
   }
   window.tgEditPatient=function(){
     if(!currentChat || el('tg-patient-edit').disabled || isSavingPatient)return;
-    patientEditChat=currentChat;patientEditVersion=selectedPatientVersion;patientEditAssignee=selectedAssigneeId;
-    for(const key of ['name','phone','admin','doctor','age','gender','plan','note'])el('tg-pf-'+key).value=selectedPatient?.[key] ?? '';
-    el('tg-pf-channel').value=selectedPatient?.channel??'tg';el('tg-pf-stage').value=selectedPatient?.stageNum==null?'':String(selectedPatient.stageNum);
-    for(const key of ['bonuses','nps'])el('tg-pf-'+key).value=selectedPatient?.[key] == null?'':String(selectedPatient[key]);
-    el('tg-pf-nospam').checked=!!selectedPatient?.noSpam;el('tg-pf-inclinic').checked=!!selectedPatient?.statusInClinic;
+    patientEditChat=currentChat;patientEditVersion=selectedPatientVersion;patientEditAssignee=selectedAssigneeId;patientEditAdmin=selectedPatient?.admin||'';
+    for(const key of ['name','phone','doctor','age','gender','plan','note'])el('tg-pf-'+key).value=selectedPatient?.[key] ?? '';
+    el('tg-pf-stage').value=selectedPatient?.stageNum==null?'':String(selectedPatient.stageNum);
+    for(const key of ['bonuses'])el('tg-pf-'+key).value=selectedPatient?.[key] == null?'':String(selectedPatient[key]);
+    el('tg-pf-nospam').checked=!!selectedPatient?.noSpam;
     window.crmFillStaff(el('tg-pf-assignee'),patientEditAssignee);
     for(const key of tgVisibilityFields)el('tg-pf-show-'+key).checked=typeof selectedVisibility[key]==='boolean'?selectedVisibility[key]:!tgDefaultHidden.has(key);
     el('tg-patient-error').textContent='';el('tg-patient-duplicates').replaceChildren();el('tg-patient-modal').classList.add('open');el('tg-pf-name').focus();
@@ -174,10 +174,10 @@
   window.tgSavePatient=async function(acknowledgedDuplicates=[]){
     if(!patientEditChat || patientEditChat!==currentChat || isSavingPatient)return;
     const chat=patientEditChat, payload={expectedVersion:patientEditVersion,assigneeUserId:el('tg-pf-assignee').value,expectedAssigneeUserId:patientEditAssignee,visibility:{},acknowledgedDuplicates,extra:{}};
-    for(const key of ['name','phone','admin','doctor'])payload[key]=el('tg-pf-'+key).value.trim();
+    for(const key of ['name','phone','doctor'])payload[key]=el('tg-pf-'+key).value.trim();payload.admin=patientEditAdmin;
     for(const key of tgVisibilityFields)if(!(window.crmUser?.role==='administrator'&&['plan','bonuses'].includes(key)))payload.visibility[key]=el('tg-pf-show-'+key).checked;
-    for(const key of ['age','gender','channel','note'])payload.extra[key]=el('tg-pf-'+key).value.trim();
-    payload.extra.stageNum=el('tg-pf-stage').value?Number(el('tg-pf-stage').value):null;payload.extra.nps=el('tg-pf-nps').value?Number(el('tg-pf-nps').value):null;payload.extra.noSpam=el('tg-pf-nospam').checked;payload.extra.statusInClinic=el('tg-pf-inclinic').checked;
+    for(const key of ['age','gender','note'])payload.extra[key]=el('tg-pf-'+key).value.trim();
+    payload.extra.stageNum=el('tg-pf-stage').value?Number(el('tg-pf-stage').value):null;payload.extra.noSpam=el('tg-pf-nospam').checked;
     if(window.crmUser?.role!=='administrator'){payload.extra.plan=el('tg-pf-plan').value.trim();payload.extra.bonuses=el('tg-pf-bonuses').value?Number(el('tg-pf-bonuses').value):null;}
     isSavingPatient=true;el('tg-patient-save').disabled=true;el('tg-patient-error').textContent='';
     try{

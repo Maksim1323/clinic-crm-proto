@@ -86,7 +86,7 @@ test('Кнопки Telegram работают без системных диал�
   d.querySelector('.task-card .task-right button').click();d.getElementById('task-open-patient').click();for(let i=0;i<100 && d.getElementById('tg-patient-edit').disabled;i++)await new Promise(r=>setTimeout(r,10));assert.notEqual(d.getElementById('tg-patient-col').style.display,'none','из задачи открывается Telegram-чат');
   assert.equal(d.getElementById('tg-draft-btn'),null);assert.equal(d.getElementById('tg-chat-name').textContent,'Тест');
   d.getElementById('tg-patient-edit').click();assert.equal(d.getElementById('tg-patient-modal').classList.contains('open'),true);
-  d.getElementById('tg-pf-name').value='<Тест 123>';d.getElementById('tg-pf-phone').value='000-123';d.getElementById('tg-pf-admin').value='Сотрудник';
+  d.getElementById('tg-pf-name').value='<Тест 123>';d.getElementById('tg-pf-phone').value='000-123';
   await w.tgSavePatient();assert.equal(d.getElementById('tg-chat-name').textContent,'<Тест 123>');
   const savedCard=await (await fetch(base+'/api/telegram/conversations/123',{headers})).json();assert.equal(savedCard.patient.phone,'000-123');
   assert.equal((await fetch(base+'/api/telegram/conversations/123/patient',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
@@ -128,7 +128,7 @@ test('Кнопки Telegram работают без системных диал�
   w.testPoll();for(let i=0;i<100 && !d.getElementById('inbox-list').textContent.includes('Новый тест');i++)await new Promise(r=>setTimeout(r,10));
   assert.match(d.getElementById('inbox-list').textContent,/Новый тест/,'новый чат появился после фонового обновления');
   await w.tgSelect('124');assert.equal(d.getElementById('tg-chat-name').textContent,'Новый тест','карточки разных чатов не смешиваются');
-  d.getElementById('tg-patient-edit').click();d.getElementById('tg-pf-name').value='Новая карточка';d.getElementById('tg-pf-show-name').checked=false;await w.tgSavePatient();assert.equal(d.getElementById('tg-chat-name').textContent,'Новая карточка');
+  d.getElementById('tg-patient-edit').click();d.getElementById('tg-pf-name').value='Новая карточка';await w.tgSavePatient();assert.equal(d.getElementById('tg-chat-name').textContent,'Новая карточка');
   await w.tgSelect('123');assert.equal(d.getElementById('tg-chat-name').textContent,'<Тест 123>');assert.equal(d.getElementById('tg-chat-name').textContent,'<Тест 123>','видимость каждой карточки независима');
   d.getElementById('tg-patient-edit').click();await w.tgSelect('124');assert.equal(d.getElementById('tg-patient-modal').classList.contains('open'),false,'форма закрыта при смене чата');assert.equal(d.getElementById('tg-chat-name').textContent,'Новая карточка');
 
