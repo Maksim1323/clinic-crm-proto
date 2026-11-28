@@ -714,9 +714,6 @@
 .tg-pill-spam { color:#d42d56; background:#fff1f3; border:1px solid #ffd4dd; }
 .tg-pill-bonus { color:#a6650a; background:#fffbeb; border:1px solid #fce7a4; }
 .tg-pill-nps { color:#1476a0; background:#effaff; border:1px solid #bde8f7; }
-.tg-edit-text { padding:6px 10px; background:#fff; color:#475569; border:1px solid #e2e8f0; border-radius:8px; font-size:12px; cursor:pointer; }
-.tg-edit-text:disabled { opacity:.45; cursor:default; }
-.tg-edit-text:hover:not(:disabled) { border-color:#99ded6; color:#0f8f86; }
 .tg-card-stage { justify-content:flex-start; flex-wrap:wrap; gap:10px; margin-top:16px; }
 .tg-stage-caption { padding:4px 9px; border-radius:99px; color:#94a3b8; background:#f1f5f9; font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.03em; }
 .tg-stage-value { display:inline-flex; align-items:center; padding:4px 10px; border:1px solid #d8ddfb; border-radius:99px; color:#514fc7; background:#f0f1ff; font-size:11px; font-weight:600; }

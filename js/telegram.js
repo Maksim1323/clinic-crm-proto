@@ -37,7 +37,7 @@
 
   window.getTelegramPatientOptions=()=>telegramItems.map(c=>({id:c.id,name:c.name}));
   function status(message) { el('tg-status').textContent=message; }
-  function updateButtons() { el('tg-send-btn').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-resume').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-patient-edit').disabled=!currentChat || !patientLoaded;el('tg-patient-edit-text').disabled=!currentChat || !patientLoaded; }
+  function updateButtons() { el('tg-send-btn').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-resume').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-patient-edit').disabled=!currentChat || !patientLoaded; }
   function showLogin() {el('crm-login-error').textContent='';el('tg-login-modal').classList.add('open');setupLogin();setTimeout(()=>el('crm-login-username').focus(),30);}
   window.crmSessionAction = function() { if(adminToken) window.tgLogout(); else showLogin(); };
   window.openTelegramView = function() { showView('comms'); if(!adminToken)showLogin();else tgRefresh(); };
