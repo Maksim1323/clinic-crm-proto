@@ -29,15 +29,14 @@ const STAGES = [
     function localInputValue(value){if(!value)return '';const d=new Date(value);if(Number.isNaN(d.getTime()))return '';return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
     function showManualError(id,message){document.getElementById(id).textContent=message;}
     function requireManual(){if(manualReady)return true;toast('Войдите в CRM, чтобы работать с серверными карточками и задачами');return false;}
-    window.crmClearManual=function(){window.crmResolveImportDuplicate?.(false);manualReady=false;++manualRevision;DB.patients={};DB.inboxOrder=[];TASKS=[];currentPatientId=null;clearTimeout(searchTimer);++searchSequence;document.getElementById('patient-search').value='';document.getElementById('patient-search-results').replaceChildren();document.getElementById('patient-search-results').style.display='none';closePatientModal();closeTaskModal();document.getElementById('import-local-btn').style.display='none';document.getElementById('import-result').textContent='';document.getElementById('history-feed').replaceChildren();document.getElementById('pr-linked-tasks').replaceChildren();document.getElementById('task-staff-options').replaceChildren();document.getElementById('demo-patient-col').style.display='none';document.getElementById('comms-empty').style.display='';renderInbox();renderTasks();renderKanban();};
+    window.crmClearManual=function(){window.crmResolveImportDuplicate?.(false);manualReady=false;++manualRevision;DB.patients={};DB.inboxOrder=[];TASKS=[];currentPatientId=null;clearTimeout(searchTimer);++searchSequence;document.getElementById('patient-search').value='';document.getElementById('patient-search-results').replaceChildren();document.getElementById('patient-search-results').style.display='none';closePatientModal();closeTaskModal();document.getElementById('history-feed').replaceChildren();document.getElementById('pr-linked-tasks').replaceChildren();document.getElementById('task-staff-options').replaceChildren();document.getElementById('demo-patient-col').style.display='none';document.getElementById('comms-empty').style.display='';renderInbox();renderTasks();renderKanban();};
     window.crmRefreshManual=async function(){
       const revision=manualRevision,seq=++manualFetchSeq,data=await window.crmApi('/api/manual');if(revision!==manualRevision||seq<manualAppliedSeq)return;manualAppliedSeq=seq;
       window.crmStaff=data.staff||[];const staff=document.getElementById('task-staff-options');staff.replaceChildren();(data.employees||[]).forEach(e=>staff.append(new Option(e.name,e.name)));
       DB.patients=Object.fromEntries(data.patients.map(p=>[p.id,p]));DB.inboxOrder=data.patients.map(p=>p.id).reverse();TASKS=data.tasks.slice().reverse();manualReady=true;
-      document.getElementById('import-local-btn').style.display=hasLegacyData()&&window.crmUser?.role!=='administrator'?'':'none';renderInbox();renderTasks();renderKanban();
+      renderInbox();renderTasks();renderKanban();
       if(currentPatientId && DB.patients[currentPatientId] && !(window.tgHasSelectedChat&&window.tgHasSelectedChat()))renderPatient(currentPatientId,false);
     };
-    function hasLegacyData(){try{return !!(localStorage.getItem(STORAGE_KEY)||localStorage.getItem(taskKey));}catch(_){return false;}}
     function legacySnapshot(){
       let patients=[],tasks=[];const a=localStorage.getItem(STORAGE_KEY),b=localStorage.getItem(taskKey);
       if(a){const d=JSON.parse(a);if(!d||!d.patients||typeof d.patients!=='object'||Array.isArray(d.patients))throw Error('Старые карточки имеют неизвестный формат. Данные в браузере не изменены.');patients=Object.entries(d.patients).filter(([id,p])=>!oldPatientHashes[id]||fingerprint(p)!==oldPatientHashes[id]);}
@@ -51,7 +50,7 @@ const STAGES = [
     window.crmImportLegacy=async function(){
       if(!requireManual()||importing)return;let snapshot,scope;const startedRevision=manualRevision;
       try{snapshot=legacySnapshot();scope=localStorage.getItem('cliniccrm_import_scope_v1');if(!scope){scope=newId('x').slice(2);localStorage.setItem('cliniccrm_import_scope_v1',scope);}if(!/^[a-f0-9]{32}$/.test(scope))throw Error('Не удалось определить источник импорта.');}catch(e){toast(e.message||'Не удалось прочитать данные браузера');return;}
-      const button=document.getElementById('import-local-btn');importing=true;button.disabled=true;let added=0,exists=0,failed=0;const errors=[];
+      importing=true;let added=0,exists=0,failed=0;const errors=[];
       try{
         for(const [kind,items] of [['patient',snapshot.patients],['task',snapshot.tasks]])for(const [legacyId,original] of items){
           let record=JSON.parse(JSON.stringify(original));
@@ -60,9 +59,9 @@ const STAGES = [
         }
         await window.crmRefreshManual();
         const message='Импорт: добавлено '+added+', уже было '+exists+', не удалось '+failed+'. Данные в браузере не удалены.';
-        document.getElementById('import-result').textContent=message+(errors.length?' '+errors.join(' | '):'');toast(message);
+        toast(message);return message+(errors.length?' '+errors.join(' | '):'');
       }catch(e){if(e.message!=='session_changed')toast('Импорт прерван. Повторите: уже перенесённые записи не дублируются.');}
-      finally{importing=false;button.disabled=false;}
+      finally{importing=false;}
     };
 
     const CHANNEL_META = {

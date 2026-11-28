@@ -247,13 +247,6 @@
     }
     .kanban-card:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,0.08); }
 
-    /* Footer */
-    .app-footer {
-      background: #fff; border-top: 1px solid #e2e8f0;
-      padding: 6px 20px; display: flex; justify-content: space-between;
-      font-size: 11px; color: #94a3b8; flex-shrink: 0;
-    }
-
     /* Modal */
     .modal-bg {
       position: fixed; inset: 0; background: rgba(15,23,42,0.4);

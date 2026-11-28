@@ -55,7 +55,6 @@
         <div id="patient-search-results" role="status" style="display:none;padding:0 12px;font-size:12px"></div><div class="inbox-list" id="inbox-list"></div>
         <div class="sidebar-foot">
           <button onclick="openPatientModal('create')" class="btn-primary">+ Новый пациент</button>
-          <button type="button" id="import-local-btn" class="badge" onclick="crmImportLegacy()" style="display:none;margin-top:8px;width:100%">Импортировать из браузера</button><div id="import-result" style="font-size:11px;color:#64748b;margin-top:6px" role="status"></div>
         </div>
       </aside>
 
@@ -237,10 +236,6 @@
   </div>
 
   
-  <div class="app-footer">
-    <span>ClinicCRM · тестовый прототип</span>
-    <span id="status-hint">Тестовые чаты, задачи и карточки — на сервере после входа</span>
-  </div>
 
   <!-- Stage modal -->
   <div class="modal-bg" id="stage-modal" onclick="if(event.target===this)closeStageModal()">
