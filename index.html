@@ -28,12 +28,12 @@
       <button type="button" class="badge" id="crm-ai-btn" onclick="crmOpenAiSettings()" style="display:none">Настройки ИИ</button>
       <button type="button" class="badge" id="crm-staff-btn" onclick="crmOpenStaff()" style="display:none">Сотрудники</button>
       <button type="button" class="badge" id="crm-session-btn" onclick="crmSessionAction()">Войти</button>
-      <div class="user">
-        <div class="avatar">А</div>
-        <div>
-          <div class="user-name">Администратор</div>
-          <div class="user-role">CRM</div>
-        </div>
+      <div class="user-account" id="crm-user-account">
+        <button type="button" class="user" id="crm-user-toggle" aria-expanded="false" aria-controls="crm-user-menu" onclick="crmToggleUserMenu()" hidden>
+          <span class="avatar" id="crm-user-avatar" aria-hidden="true">?</span>
+          <span class="user-details"><span class="user-name">CRM</span><span class="user-role"></span></span>
+        </button>
+        <div class="user-menu" id="crm-user-menu" hidden><button type="button" id="crm-logout-btn" onclick="tgLogout()">Выйти</button></div>
       </div>
     </div>
   </header>

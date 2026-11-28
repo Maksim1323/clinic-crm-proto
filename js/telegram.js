@@ -35,16 +35,20 @@
   async function authPost(url,data){const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}),value=await r.json();if(!r.ok)throw Error(value.error||'Ошибка входа');return value;}
   let needsBootstrap=false;
   async function setupLogin(){try{const r=await fetch('/api/auth/status'),v=await r.json();needsBootstrap=!v.configured;el('bootstrap-key-wrap').style.display=needsBootstrap?'':'none';el('bootstrap-name-wrap').style.display=needsBootstrap?'':'none';el('tg-login-title').textContent=needsBootstrap?'Создать управляющего':'Вход в CRM';el('login-hint').textContent=needsBootstrap?'Один раз укажите ADMIN_TOKEN и создайте личный логин и пароль (от 12 символов).':'Войдите под личной учётной записью.';el('crm-login-submit').textContent=needsBootstrap?'Создать и войти':'Войти';}catch(_){el('crm-login-error').textContent='Сервер недоступен.';}}
-  window.crmSetUser=function(user){window.crmUser=user;document.querySelector('.user-name').textContent=user?.name||'CRM';document.querySelector('.user-role').textContent=({administrator:'Администратор',curator:'Куратор',manager:'Управляющий'})[user?.role]||'';el('crm-assistant-btn').style.display=user?'':'none';el('crm-staff-btn').style.display=user?.role==='manager'?'':'none';el('crm-ai-btn').style.display=user?.role==='manager'?'':'none';document.querySelectorAll('#pf-plan,#pf-bonuses,#tg-pf-plan,#tg-pf-bonuses').forEach(e=>e.closest('.form-field').style.display=user?.role==='administrator'?'none':'');};
+  window.crmSetUser=function(user){window.crmUser=user;document.querySelector('.user-name').textContent=user?.name||'CRM';document.querySelector('.user-role').textContent=({administrator:'Администратор',curator:'Куратор',manager:'Управляющий'})[user?.role]||'';el('crm-user-avatar').textContent=Array.from((user?.name||'').trim())[0]?.toLocaleUpperCase('ru-RU')||'?';el('crm-user-toggle').hidden=!user;el('crm-session-btn').style.display=user?'none':'';if(!user)closeUserMenu();el('crm-assistant-btn').style.display=user?'':'none';el('crm-staff-btn').style.display=user?.role==='manager'?'':'none';el('crm-ai-btn').style.display=user?.role==='manager'?'':'none';document.querySelectorAll('#pf-plan,#pf-bonuses,#tg-pf-plan,#tg-pf-bonuses').forEach(e=>e.closest('.form-field').style.display=user?.role==='administrator'?'none':'');};
 
   window.getTelegramPatientOptions=()=>telegramItems.map(c=>({id:c.id,name:c.name}));
   function status(message) { el('tg-status').textContent=message; }
   function updateButtons() { el('tg-send-btn').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-resume').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-patient-edit').disabled=!currentChat || !patientLoaded; }
   function showLogin() {el('crm-login-error').textContent='';el('tg-login-modal').classList.add('open');setupLogin();setTimeout(()=>el('crm-login-username').focus(),30);}
+  function closeUserMenu(){el('crm-user-menu').hidden=true;el('crm-user-toggle').setAttribute('aria-expanded','false');}
+  window.crmToggleUserMenu=function(){if(!adminToken||!window.crmUser)return;const menu=el('crm-user-menu');menu.hidden=!menu.hidden;el('crm-user-toggle').setAttribute('aria-expanded',String(!menu.hidden));};
+  document.addEventListener('click',event=>{if(!el('crm-user-account').contains(event.target))closeUserMenu();});
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!el('crm-user-menu').hidden){closeUserMenu();el('crm-user-toggle').focus();}});
   window.crmSessionAction = function() { if(adminToken) window.tgLogout(); else showLogin(); };
   window.openTelegramView = function() { showView('comms'); if(!adminToken)showLogin();else tgRefresh(); };
   // A public demo can be opened without a token; server-side chats remain inaccessible.
-  window.closeTelegramLogin = function(){if(isLoggingIn){++sessionVersion;adminToken='';}el('tg-admin-token').value='';el('tg-login-modal').classList.remove('open');showView('comms');};
+  window.closeTelegramLogin = function(){if(isLoggingIn)window.tgLogout();el('tg-admin-token').value='';el('tg-login-modal').classList.remove('open');showView('comms');};
   function showInbox(items) {
     telegramItems=items.slice().sort((a,b)=>(a.mode==='waiting'?0:1)-(b.mode==='waiting'?0:1));
     const waiting=telegramItems.filter(c=>c.mode==='waiting').length;
@@ -76,7 +80,7 @@
       if(version!==sessionVersion)return;
       await window.crmRefreshManual();
       if(version!==sessionVersion)return;
-      el('tg-login-modal').classList.remove('open');el('crm-session-btn').textContent='Выйти';
+      el('tg-login-modal').classList.remove('open');
       status('');showInbox(data.items);
       if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
     } catch(e) {
