@@ -216,13 +216,13 @@
       data.users.forEach(user=>{
         const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';row.append(text('span',user.name+' · '+user.login));
         const role=document.createElement('select');for(const [v,l] of Object.entries(roleLabel))role.add(new Option(l,v));role.value=user.role;
-        const button=text('button',user.active?'Отключить':'Включить','badge'),save=text('button','Изменить роль','badge');
+        const save=text('button','Изменить роль','badge');
         async function update(changes,clicked){clicked.disabled=true;try{await api('/api/manage/staff/'+user.id,'POST',changes);await window.crmSaved(clicked);if(window.crmUser?.role==='manager')await window.crmOpenStaff();}catch(e){el('staff-error').textContent=e.message;}finally{clicked.disabled=false;}}
-        button.onclick=()=>update({active:!user.active},button);save.onclick=()=>update({role:role.value},save);
+        save.onclick=()=>update({role:role.value},save);
         const pass=document.createElement('input');pass.type='password';pass.placeholder='Новый пароль (от 8 символов)';pass.autocomplete='new-password';pass.style.cssText='width:170px;padding:5px';
         const reset=text('button','Сменить пароль','badge');reset.onclick=async()=>{const password=pass.value;pass.value='';newStaffCredentials.delete(user.id);await update({password},reset);};
         const remove=text('button','Удалить','badge');remove.onclick=async()=>{remove.disabled=true;try{await api('/api/manage/staff/'+user.id,'DELETE',{confirmed:true});newStaffCredentials.delete(user.id);await window.crmSaved(remove);if(window.crmUser?.role==='manager'){await window.crmOpenStaff();await window.crmRefreshManual();}}catch(e){el('staff-error').textContent=e.message;}finally{remove.disabled=false;}};
-        row.append(role,save,button,pass,reset,remove);
+        row.append(role,save);if(!user.active){const enable=text('button','Включить','badge');enable.onclick=()=>update({active:true},enable);row.append(enable);}row.append(pass,reset,remove);
         const credential=newStaffCredentials.get(user.id);if(user.role==='manager'&&credential&&credential.revision===user.passwordRevision){const download=text('button','Скачать доступ','badge');download.onclick=()=>window.crmDownloadManager(user.id,download);row.append(download);}
         box.append(row);
       });
