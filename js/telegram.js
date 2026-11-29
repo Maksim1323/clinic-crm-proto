@@ -232,7 +232,7 @@
       const existing=new Set(data.users.map(u=>u.id));for(const id of staffDrafts.keys())if(!existing.has(id)){staffDrafts.delete(id);staffSaved.delete(id);}
       data.users.forEach(user=>{
         let draft=staffDrafts.get(user.id);if(!draft){draft={role:user.role,expectedRole:user.role,password:'',expectedPasswordRevision:user.passwordRevision||null};staffDrafts.set(user.id,draft);}else{if(draft.role===draft.expectedRole){draft.role=user.role;draft.expectedRole=user.role;}if(!draft.password)draft.expectedPasswordRevision=user.passwordRevision||null;}
-        const row=document.createElement('div');row.dataset.staffId=user.id;row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';row.append(text('span',user.name+' · '+user.login));
+        const row=document.createElement('div');row.dataset.staffId=user.id;row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';row.append(text('span',user.name));
         const role=document.createElement('select');role.setAttribute('aria-label','Роль сотрудника '+user.name);for(const [v,l] of Object.entries(roleLabel))role.add(new Option(l,v));role.value=draft.role;
         const pass=document.createElement('input');pass.type='password';pass.placeholder='Новый пароль (от 8 символов)';pass.setAttribute('aria-label','Новый пароль сотрудника '+user.name);pass.autocomplete='new-password';pass.style.cssText='width:170px;padding:5px';pass.value=draft.password;
         const save=text('button','Сохранить изменения','badge'),unsaved=text('span','Есть несохранённые изменения');unsaved.style.cssText='font-size:12px;color:#b45309';unsaved.setAttribute('role','status');
