@@ -37,7 +37,7 @@
   async function authPost(url,data){const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}),value=await r.json();if(!r.ok)throw Error(value.error||'Ошибка входа');return value;}
   let needsBootstrap=false;
   async function setupLogin(){try{const r=await fetch('/api/auth/status'),v=await r.json();needsBootstrap=!v.configured;el('bootstrap-key-wrap').style.display=needsBootstrap?'':'none';el('bootstrap-name-wrap').style.display=needsBootstrap?'':'none';el('tg-login-title').textContent=needsBootstrap?'Создать управляющего':'Вход в CRM';el('login-hint').textContent=needsBootstrap?'Один раз укажите ADMIN_TOKEN и создайте личный логин и пароль (от 8 символов).':'Войдите под личной учётной записью.';el('crm-login-submit').textContent=needsBootstrap?'Создать и войти':'Войти';}catch(_){el('crm-login-error').textContent='Сервер недоступен.';}}
-  window.crmSetUser=function(user){window.crmUser=user;document.querySelector('.user-name').textContent=user?.name||'CRM';document.querySelector('.user-role').textContent=({administrator:'Администратор',curator:'Куратор',manager:'Управляющий'})[user?.role]||'';el('crm-user-avatar').textContent=Array.from((user?.name||'').trim())[0]?.toLocaleUpperCase('ru-RU')||'?';el('crm-user-toggle').hidden=!user;el('crm-session-btn').style.display=user?'none':'';if(!user){closeUserMenu();newStaffCredentials.clear();const created=el('staff-created');if(created)created.textContent='';}el('crm-assistant-btn').style.display=user?'':'none';el('crm-staff-btn').style.display=user?.role==='manager'?'':'none';el('crm-ai-btn').style.display=user?.role==='manager'?'':'none';document.querySelectorAll('#pf-plan,#pf-bonuses,#tg-pf-plan,#tg-pf-bonuses').forEach(e=>e.closest('.form-field').style.display=user?.role==='administrator'?'none':'');};
+  window.crmSetUser=function(user){window.crmUser=user;document.querySelector('.user-name').textContent=user?.name||'CRM';document.querySelector('.user-role').textContent=({administrator:'Администратор',curator:'Куратор',manager:'Управляющий'})[user?.role]||'';el('crm-user-avatar').textContent=Array.from((user?.name||'').trim())[0]?.toLocaleUpperCase('ru-RU')||'?';el('crm-user-toggle').hidden=!user;el('crm-session-btn').style.display=user?'none':'';if(!user){closeUserMenu();newStaffCredentials.clear();}el('crm-assistant-btn').style.display=user?'':'none';el('crm-staff-btn').style.display=user?.role==='manager'?'':'none';el('crm-ai-btn').style.display=user?.role==='manager'?'':'none';document.querySelectorAll('#pf-plan,#pf-bonuses,#tg-pf-plan,#tg-pf-bonuses').forEach(e=>e.closest('.form-field').style.display=user?.role==='administrator'?'none':'');};
 
   window.getTelegramPatientOptions=()=>telegramItems.map(c=>({id:c.id,name:c.name}));
   function status(message) { el('tg-status').textContent=message; }
@@ -209,7 +209,7 @@
   };
   const roleLabel={administrator:'Администратор',curator:'Куратор',manager:'Управляющий'};
   function secureHex(bytes){if(!window.crypto?.getRandomValues)throw Error('Для создания сотрудника откройте сайт по HTTPS.');const out=new Uint8Array(bytes);window.crypto.getRandomValues(out);return Array.from(out,b=>b.toString(16).padStart(2,'0')).join('');}
-  window.crmCloseStaff=()=>{el('crm-staff-modal').classList.remove('open');el('staff-created').textContent='';};
+  window.crmCloseStaff=()=>{el('crm-staff-modal').classList.remove('open');};
   window.crmOpenStaff=async function(){
     el('crm-staff-modal').classList.add('open');el('staff-error').textContent='';el('crm-audit-list').textContent='';
     try{const data=await api('/api/manage/staff');const box=el('crm-staff-list');box.replaceChildren();
@@ -221,20 +221,26 @@
         button.onclick=()=>update({active:!user.active},button);save.onclick=()=>update({role:role.value},save);
         const pass=document.createElement('input');pass.type='password';pass.placeholder='Новый пароль (от 8 символов)';pass.autocomplete='new-password';pass.style.cssText='width:170px;padding:5px';
         const reset=text('button','Сменить пароль','badge');reset.onclick=async()=>{const password=pass.value;pass.value='';newStaffCredentials.delete(user.id);await update({password},reset);};
-        const remove=text('button','Удалить','badge'),confirm=text('button','Подтвердить удаление','badge'),cancel=text('button','Отмена','badge'),warning=text('span','Сотрудник потеряет доступ. Его задачи перейдут другому сотруднику.');
-        confirm.hidden=cancel.hidden=warning.hidden=true;remove.onclick=()=>{confirm.hidden=cancel.hidden=warning.hidden=false;remove.hidden=true;};cancel.onclick=()=>{confirm.hidden=cancel.hidden=warning.hidden=true;remove.hidden=false;};
-        confirm.onclick=async()=>{confirm.disabled=true;try{const result=await api('/api/manage/staff/'+user.id,'DELETE',{confirmed:true});newStaffCredentials.delete(user.id);await window.crmSaved(confirm);await window.crmOpenStaff();el('staff-created').textContent='Сотрудник удалён. Передано задач: '+result.tasksReassigned+(result.tasksReassigned?' · '+result.replacement.name:'');await window.crmRefreshManual();}catch(e){el('staff-error').textContent=e.message;}finally{confirm.disabled=false;}};
-        row.append(role,save,button,pass,reset,remove,warning,confirm,cancel);box.append(row);
+        const remove=text('button','Удалить','badge');remove.onclick=async()=>{remove.disabled=true;try{await api('/api/manage/staff/'+user.id,'DELETE',{confirmed:true});newStaffCredentials.delete(user.id);await window.crmSaved(remove);if(window.crmUser?.role==='manager'){await window.crmOpenStaff();await window.crmRefreshManual();}}catch(e){el('staff-error').textContent=e.message;}finally{remove.disabled=false;}};
+        row.append(role,save,button,pass,reset,remove);
+        const credential=newStaffCredentials.get(user.id);if(user.role==='manager'&&credential&&credential.revision===user.passwordRevision){const download=text('button','Скачать доступ','badge');download.onclick=()=>window.crmDownloadManager(user.id,download);row.append(download);}
+        box.append(row);
       });
     }catch(e){el('staff-error').textContent=e.message;}
   };
   window.crmCreateStaff=async function(){
     const button=el('staff-create'),name=el('staff-name').value.trim(),role=el('staff-role').value;if(button.disabled)return;
     if(!name){el('staff-error').textContent='Укажите ФИО сотрудника.';return;}
-    button.disabled=true;el('staff-error').textContent='';el('staff-created').textContent='';const version=sessionVersion;
+    button.disabled=true;el('staff-error').textContent='';const version=sessionVersion;
     try{const login='staff_'+secureHex(8),password=secureHex(12);const result=await api('/api/manage/staff','POST',{name,login,password,role});
-      if(version!==sessionVersion)return;if(role!=='manager')newStaffCredentials.set(result.user.id,{password,revision:result.user.passwordRevision});
-      el('staff-name').value='';await window.crmSaved(button);if(version!==sessionVersion)return;await window.crmOpenStaff();if(version!==sessionVersion)return;el('staff-created').textContent='Создан сотрудник: '+name+'\nЛогин: '+login+'\nПароль: '+password+(role==='manager'?'\nСохраните данные сейчас: управляющие не включаются в Excel.':'\nДанные можно скачать в Excel до выхода или обновления страницы.');await window.crmRefreshManual();
+      if(version!==sessionVersion)return;newStaffCredentials.set(result.user.id,{password,revision:result.user.passwordRevision});
+      el('staff-name').value='';await window.crmSaved(button);if(version!==sessionVersion)return;await window.crmOpenStaff();if(version!==sessionVersion)return;await window.crmRefreshManual();
+    }catch(e){el('staff-error').textContent=e.message;}finally{button.disabled=false;}
+  };
+  window.crmDownloadManager=async function(id,button){
+    if(button.disabled)return;button.disabled=true;el('staff-error').textContent='';
+    try{const data=await api('/api/manage/staff'),user=data.users.find(u=>u.id===id),credential=newStaffCredentials.get(id);if(!user||user.role!=='manager'||!credential||credential.revision!==user.passwordRevision)throw Error('Данные больше недоступны.');
+      const content='ФИО: '+user.name+'\nЛогин: '+user.login+'\nПароль: '+credential.password+'\n',url=URL.createObjectURL(new Blob([content],{type:'text/plain;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='dostup-upravlyayushchego.txt';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(e){el('staff-error').textContent=e.message;}finally{button.disabled=false;}
   };
   window.crmDownloadStaff=async function(){
