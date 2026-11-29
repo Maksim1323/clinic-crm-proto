@@ -208,33 +208,48 @@
     finally{isSending=false;updateButtons();}
   };
   const roleLabel={administrator:'Администратор',curator:'Куратор',manager:'Управляющий'};
+  const staffDrafts=new Map(),staffSaved=new Set();let staffWindowVersion=0,staffLoadSequence=0;
   function secureHex(bytes){if(!window.crypto?.getRandomValues)throw Error('Для создания сотрудника откройте сайт по HTTPS.');const out=new Uint8Array(bytes);window.crypto.getRandomValues(out);return Array.from(out,b=>b.toString(16).padStart(2,'0')).join('');}
-  window.crmCloseStaff=()=>{el('crm-staff-modal').classList.remove('open');};
+  window.crmCloseStaff=()=>{++staffWindowVersion;++staffLoadSequence;staffDrafts.clear();staffSaved.clear();el('crm-staff-list').replaceChildren();el('crm-staff-modal').classList.remove('open');};
   window.crmOpenStaff=async function(){
-    el('crm-staff-modal').classList.add('open');el('staff-error').textContent='';el('crm-audit-list').textContent='';
-    try{const data=await api('/api/manage/staff');const box=el('crm-staff-list');box.replaceChildren();
+    el('crm-staff-modal').classList.add('open');el('staff-error').textContent='';el('crm-audit-list').textContent='';const version=staffWindowVersion,sequence=++staffLoadSequence;
+    try{const data=await api('/api/manage/staff');if(version!==staffWindowVersion||sequence!==staffLoadSequence||!el('crm-staff-modal').classList.contains('open'))return;const box=el('crm-staff-list');box.replaceChildren();
+      const existing=new Set(data.users.map(u=>u.id));for(const id of staffDrafts.keys())if(!existing.has(id)){staffDrafts.delete(id);staffSaved.delete(id);}
       data.users.forEach(user=>{
-        const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';row.append(text('span',user.name+' · '+user.login));
-        const role=document.createElement('select');for(const [v,l] of Object.entries(roleLabel))role.add(new Option(l,v));role.value=user.role;
-        const save=text('button','Изменить роль','badge');
-        async function update(changes,clicked){clicked.disabled=true;try{await api('/api/manage/staff/'+user.id,'POST',changes);await window.crmSaved(clicked);if(window.crmUser?.role==='manager')await window.crmOpenStaff();}catch(e){el('staff-error').textContent=e.message;}finally{clicked.disabled=false;}}
-        save.onclick=()=>update({role:role.value},save);
-        const pass=document.createElement('input');pass.type='password';pass.placeholder='Новый пароль (от 8 символов)';pass.autocomplete='new-password';pass.style.cssText='width:170px;padding:5px';
-        const reset=text('button','Сменить пароль','badge');reset.onclick=async()=>{const password=pass.value;pass.value='';newStaffCredentials.delete(user.id);await update({password},reset);};
-        const remove=text('button','Удалить','badge');remove.onclick=async()=>{remove.disabled=true;try{await api('/api/manage/staff/'+user.id,'DELETE',{confirmed:true});newStaffCredentials.delete(user.id);await window.crmSaved(remove);if(window.crmUser?.role==='manager'){await window.crmOpenStaff();await window.crmRefreshManual();}}catch(e){el('staff-error').textContent=e.message;}finally{remove.disabled=false;}};
-        row.append(role,save);if(!user.active){const enable=text('button','Включить','badge');enable.onclick=()=>update({active:true},enable);row.append(enable);}row.append(pass,reset,remove);
+        let draft=staffDrafts.get(user.id);if(!draft){draft={role:user.role,expectedRole:user.role,password:'',expectedPasswordRevision:user.passwordRevision||null};staffDrafts.set(user.id,draft);}else{if(draft.role===draft.expectedRole){draft.role=user.role;draft.expectedRole=user.role;}if(!draft.password)draft.expectedPasswordRevision=user.passwordRevision||null;}
+        const row=document.createElement('div');row.dataset.staffId=user.id;row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';row.append(text('span',user.name+' · '+user.login));
+        const role=document.createElement('select');role.setAttribute('aria-label','Роль сотрудника '+user.name);for(const [v,l] of Object.entries(roleLabel))role.add(new Option(l,v));role.value=draft.role;
+        const pass=document.createElement('input');pass.type='password';pass.placeholder='Новый пароль (от 8 символов)';pass.setAttribute('aria-label','Новый пароль сотрудника '+user.name);pass.autocomplete='new-password';pass.style.cssText='width:170px;padding:5px';pass.value=draft.password;
+        const save=text('button','Сохранить изменения','badge'),unsaved=text('span','Есть несохранённые изменения');unsaved.style.cssText='font-size:12px;color:#b45309';unsaved.setAttribute('role','status');
+        if(staffSaved.has(user.id))save.classList.add('save-confirmed');
+        const updateDraft=()=>{draft.role=role.value;draft.password=pass.value;unsaved.hidden=!(staffSaved.has(user.id)&&(draft.role!==draft.expectedRole||!!draft.password));};role.addEventListener('change',updateDraft);pass.addEventListener('input',updateDraft);updateDraft();
+        save.onclick=async()=>{
+          if(save.disabled)return;updateDraft();const sentRole=draft.role,sentPassword=draft.password,roleChanged=sentRole!==draft.expectedRole;
+          const changes={};if(roleChanged){changes.role=sentRole;changes.expectedRole=draft.expectedRole;}if(sentPassword){changes.password=sentPassword;changes.expectedPasswordRevision=draft.expectedPasswordRevision;}
+          const session=sessionVersion,windowVersion=staffWindowVersion;save.disabled=true;el('staff-error').textContent='';
+          try{let result;if(!roleChanged&&!sentPassword){const data=await api('/api/manage/staff'),current=data.users.find(item=>item.id===user.id);if(!current||current.role!==draft.expectedRole)throw Error('Роль сотрудника изменилась. Откройте окно сотрудников заново.');result={user:current};}else result=await api('/api/manage/staff/'+user.id,'POST',changes);if(session!==sessionVersion)return;
+            if(sentPassword)newStaffCredentials.delete(user.id);
+            if((roleChanged||sentPassword)&&user.id===window.crmUser?.id){window.tgLogout();el('crm-login-error').textContent='Данные учётной записи изменены. Войдите снова.';return;}
+            if(windowVersion!==staffWindowVersion)return;
+            if(role.value===sentRole)role.value=result.user.role;if(pass.value===sentPassword)pass.value='';draft.expectedRole=result.user.role;draft.expectedPasswordRevision=result.user.passwordRevision||null;updateDraft();staffSaved.add(user.id);save.classList.add('save-confirmed');updateDraft();
+            await window.crmOpenStaff();if(session===sessionVersion&&windowVersion===staffWindowVersion)await window.crmRefreshManual();
+          }catch(e){if(session===sessionVersion&&windowVersion===staffWindowVersion)el('staff-error').textContent=e.message;}finally{save.disabled=false;}
+        };
+        async function enableUser(clicked){const version=staffWindowVersion;clicked.disabled=true;try{await api('/api/manage/staff/'+user.id,'POST',{active:true});await window.crmSaved(clicked);if(version===staffWindowVersion&&window.crmUser?.role==='manager')await window.crmOpenStaff();}catch(e){el('staff-error').textContent=e.message;}finally{clicked.disabled=false;}}
+        const remove=text('button','Удалить','badge');remove.onclick=async()=>{const version=staffWindowVersion;remove.disabled=true;try{await api('/api/manage/staff/'+user.id,'DELETE',{confirmed:true});newStaffCredentials.delete(user.id);staffDrafts.delete(user.id);staffSaved.delete(user.id);await window.crmSaved(remove);if(version===staffWindowVersion&&window.crmUser?.role==='manager'){await window.crmOpenStaff();await window.crmRefreshManual();}}catch(e){el('staff-error').textContent=e.message;}finally{remove.disabled=false;}};
+        row.append(role,pass,save,unsaved);if(!user.active){const enable=text('button','Включить','badge');enable.onclick=()=>enableUser(enable);row.append(enable);}row.append(remove);
         const credential=newStaffCredentials.get(user.id);if(user.role==='manager'&&credential&&credential.revision===user.passwordRevision){const download=text('button','Скачать доступ','badge');download.onclick=()=>window.crmDownloadManager(user.id,download);row.append(download);}
         box.append(row);
       });
-    }catch(e){el('staff-error').textContent=e.message;}
+    }catch(e){if(version===staffWindowVersion&&sequence===staffLoadSequence)el('staff-error').textContent=e.message;}
   };
   window.crmCreateStaff=async function(){
     const button=el('staff-create'),name=el('staff-name').value.trim(),role=el('staff-role').value;if(button.disabled)return;
     if(!name){el('staff-error').textContent='Укажите ФИО сотрудника.';return;}
-    button.disabled=true;el('staff-error').textContent='';const version=sessionVersion;
+    button.disabled=true;el('staff-error').textContent='';const version=sessionVersion,windowVersion=staffWindowVersion;
     try{const login='staff_'+secureHex(8),password=secureHex(12);const result=await api('/api/manage/staff','POST',{name,login,password,role});
       if(version!==sessionVersion)return;newStaffCredentials.set(result.user.id,{password,revision:result.user.passwordRevision});
-      el('staff-name').value='';await window.crmSaved(button);if(version!==sessionVersion)return;await window.crmOpenStaff();if(version!==sessionVersion)return;await window.crmRefreshManual();
+      el('staff-name').value='';await window.crmSaved(button);if(version!==sessionVersion||windowVersion!==staffWindowVersion)return;await window.crmOpenStaff();if(version!==sessionVersion||windowVersion!==staffWindowVersion)return;await window.crmRefreshManual();
     }catch(e){el('staff-error').textContent=e.message;}finally{button.disabled=false;}
   };
   window.crmDownloadManager=async function(id,button){

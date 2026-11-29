@@ -27,7 +27,10 @@ function bootstrap(s,data,secret){ensure(s);if(Object.keys(s.staffUsers).length)
 function failureKey(login){return hash(login.toLowerCase());}
 function currentFailures(s,login){ensure(s);const now=Date.now();return (s.staffLoginFailures[failureKey(login)]||[]).filter(x=>now-x<60000);}
 function failure(s,login){ensure(s);const now=Date.now();for(const [key,items] of Object.entries(s.staffLoginFailures)){if(!items.some(x=>now-x<60000))delete s.staffLoginFailures[key];}const key=failureKey(login);s.staffLoginFailures[key]=currentFailures(s,login).concat(now).slice(-10);}
-function setupRoles(s,actor,id,changes){ensure(s);if(actor.role!=='manager')return {status:403,error:'Только управляющий может управлять сотрудниками.'};const target=s.staffUsers[id];if(!target)return {status:404,error:'Сотрудник не найден.'};const role=changes.role??target.role,active=changes.active??target.active;
+function setupRoles(s,actor,id,changes){ensure(s);if(actor.role!=='manager')return {status:403,error:'Только управляющий может управлять сотрудниками.'};const target=s.staffUsers[id];if(!target)return {status:404,error:'Сотрудник не найден.'};
+  if(changes.expectedRole!==undefined&&changes.expectedRole!==target.role)return {status:409,error:'Роль сотрудника изменилась. Откройте окно сотрудников заново.'};
+  if(changes.expectedPasswordRevision!==undefined&&changes.expectedPasswordRevision!==(target.passwordRevision||null))return {status:409,error:'Пароль сотрудника изменился. Откройте окно сотрудников заново.'};
+  const role=changes.role??target.role,active=changes.active??target.active;
   if(!ROLES.has(role)||typeof active!=='boolean')return {status:400,error:'Проверьте роль и статус.'};
   const otherManagers=Object.values(s.staffUsers).filter(x=>x.id!==id&&x.role==='manager'&&x.active).length;
   if(target.role==='manager'&&target.active&&(!active||role!=='manager')&&!otherManagers)return {status:409,error:'Нужен хотя бы один активный управляющий.'};
