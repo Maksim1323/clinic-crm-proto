@@ -698,7 +698,12 @@
 .tg-header-card { position:relative; padding:20px 24px; }
 .tg-card-main { display:flex; justify-content:space-between; align-items:flex-start; gap:18px; }
 .tg-card-identity { display:flex; align-items:flex-start; gap:16px; min-width:0; }
-.tg-card-avatar { width:54px; height:54px; flex:0 0 54px; display:grid; place-items:center; color:#8694ae; background:#f1f5f9; border-radius:16px; }
+.tg-card-avatar { width:54px; height:54px; flex:0 0 54px; display:grid; place-items:center; color:#8694ae; background:#f1f5f9; border:0; padding:0; border-radius:16px; cursor:pointer; }
+.tg-card-avatar:focus-visible { outline:2px solid #0d9488; outline-offset:2px; }
+.tg-card-avatar:disabled { cursor:default; }
+.patient-view-fields { margin-top:12px; }
+.patient-view-fields .profile-row { gap:16px; align-items:flex-start; }
+.patient-view-fields .value { white-space:pre-wrap; overflow-wrap:anywhere; }
 .tg-card-person { min-width:0; }
 .tg-name-line { flex-wrap:wrap; min-width:0; }
 .tg-name-line .patient-name { overflow-wrap:anywhere; }

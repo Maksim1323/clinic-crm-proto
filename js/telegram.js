@@ -45,7 +45,7 @@
 
   window.getTelegramPatientOptions=()=>telegramItems.map(c=>({id:c.id,name:c.name}));
   function status(message) { el('tg-status').textContent=message; }
-  function updateButtons() { el('tg-send-btn').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-resume').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-patient-edit').disabled=!currentChat || !patientLoaded; }
+  function updateButtons() { el('tg-send-btn').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-resume').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-patient-edit').disabled=!currentChat || !patientLoaded;el('tg-patient-view').disabled=!currentChat || !patientLoaded; }
   function setRestoreBusy(busy){document.body.setAttribute('aria-busy',String(busy));document.querySelectorAll('header.app-header,.main-wrap,.modal-bg:not(#crm-restore-modal)').forEach(node=>{if(busy)node.setAttribute('inert','');else node.removeAttribute('inert');});}
   function showLogin() {setRestoreBusy(false);el('crm-restore-modal').classList.remove('open');el('crm-login-error').textContent='';el('tg-login-modal').classList.add('open');setupLogin();setTimeout(()=>el('crm-login-username').focus(),30);}
   function closeUserMenu(){el('crm-user-menu').hidden=true;el('crm-user-toggle').setAttribute('aria-expanded','false');}
@@ -95,7 +95,7 @@
     } finally {if(version===sessionVersion){isLoggingIn=false;el('crm-login-submit').disabled=false;}}
   };
   window.tgShowDemo = function(){
-    currentChat=null;patientLoaded=false;++patientRevision;++loadSequence;selectedChatName='';resetSummary();window.tgClosePatient();el('tg-linked-tasks').replaceChildren();el('tg-possible-duplicates').replaceChildren();renderTgPatient(null);el('demo-patient-col').style.display='none';el('comms-empty').style.display='';el('tg-patient-col').style.display='none';updateButtons();
+    currentChat=null;patientLoaded=false;++patientRevision;++loadSequence;selectedChatName='';resetSummary();window.tgClosePatient();window.tgClosePatientView();el('tg-linked-tasks').replaceChildren();el('tg-possible-duplicates').replaceChildren();renderTgPatient(null);el('demo-patient-col').style.display='none';el('comms-empty').style.display='';el('tg-patient-col').style.display='none';updateButtons();
   };
   window.tgLogout = function(){
     if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});++sessionVersion;adminToken='';writeSession('');window.crmUiState?.clear();staffPending=null;isLoggingIn=false;el('crm-login-submit').disabled=false;window.crmSetUser(null);window.crmAiReset?.();window.crmAssistantReset?.();window.crmCloseStaff?.();window.crmStaff=[];window.crmClearManual();window.tgShowDemo();el('tg-input').value='';el('tg-messages').replaceChildren();
@@ -127,7 +127,7 @@
     },1200);
   }
   window.tgRetrySummary=()=>{if(summaryLast&&summaryLast.chat===currentChat){const last=summaryLast;summaryKey='';scheduleSummary(last.chat,last.messages,last.fallback);}};
-  window.tgSelect = async function(id){window.tgClosePatient();resetSummary();currentChat=id;patientLoaded=false;++patientRevision;++loadSequence;selectedChatName='';selectedAssigneeId='';el('tg-possible-duplicates').replaceChildren();el('tg-linked-tasks').replaceChildren();renderTgPatient(null);el('tg-chat-name').textContent='Загрузка диалога…';el('tg-messages').replaceChildren();el('tg-handoff-status').textContent='Загрузка…';el('tg-handoff-reason').textContent='';el('tg-handoff-summary').textContent='';el('tg-take').style.display='none';el('tg-resume').style.display='none';el('comms-empty').style.display='none';el('demo-patient-col').style.display='none';el('tg-patient-col').style.display='';el('tg-input').value='';updateButtons();renderInbox();await tgRefresh();};
+  window.tgSelect = async function(id){window.tgClosePatient();window.tgClosePatientView();resetSummary();currentChat=id;patientLoaded=false;++patientRevision;++loadSequence;selectedChatName='';selectedAssigneeId='';el('tg-possible-duplicates').replaceChildren();el('tg-linked-tasks').replaceChildren();renderTgPatient(null);el('tg-chat-name').textContent='Загрузка диалога…';el('tg-messages').replaceChildren();el('tg-handoff-status').textContent='Загрузка…';el('tg-handoff-reason').textContent='';el('tg-handoff-summary').textContent='';el('tg-take').style.display='none';el('tg-resume').style.display='none';el('comms-empty').style.display='none';el('demo-patient-col').style.display='none';el('tg-patient-col').style.display='';el('tg-input').value='';updateButtons();renderInbox();await tgRefresh();};
   async function tgLoadMessages(){
     if(!currentChat)return;const chatId=currentChat, revision=patientRevision, sequence=++loadSequence, data=await api('/api/telegram/conversations/'+encodeURIComponent(chatId));if(chatId!==currentChat || revision!==patientRevision || sequence!==loadSequence)return;
     if(data.user)window.crmUpdateUser(data.user);selectedChatName=data.name||'Telegram';selectedAssigneeId=data.assigneeUserId||'';renderTgPatient(data.patient || null,data.patientSources || {},data.patientVersion || 0,data.patientVisibility || {});renderChatDetails(data);window.crmFillStaff(el('tg-assignee-user'),data.assigneeUserId||'');patientLoaded=true;updateButtons();const labels={ai:'ИИ ведёт диалог',waiting:data.waitingAiActive?'🚩 Нужен человек · ИИ может отвечать':'🚩 Нужен человек',assigned:'В работе сотрудника'};el('tg-handoff-status').textContent=labels[data.mode] || 'Неизвестно';el('tg-handoff-reason').textContent=data.handoff?.reason || (data.autoEnabled ? 'Новые сообщения обрабатывает ИИ.' : 'Автоответ ИИ выключен.');scheduleSummary(chatId,data.messages,data.handoff?.summary||'');el('tg-take').style.display=data.mode==='waiting'?'':'none';el('tg-resume').style.display=data.mode==='assigned'?'':'none';const feed=el('tg-messages'); const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight < 80;feed.replaceChildren();
@@ -166,15 +166,28 @@
     for(const [key,value] of Object.entries(values)){const present=key==='age'?!!patient?.age:key==='bonuses'?patient?.bonuses!=null:key==='nospam'?!!patient?.noSpam:true;el('tg-patient-'+key).textContent=value;el('tg-patient-'+key).closest('.profile-row').style.display=tgVisible(key,visibility)&&present?'':'none';}
     const stage=Number(patient?.stageNum),validStage=Number.isInteger(stage)&&stage>=1&&stage<=5;el('tg-stage-number').textContent=validStage?stage+' · ':'';el('tg-stage-count').textContent=validStage?stage+' из 5':'';el('tg-stage-indicator').style.display=validStage?'':'none';el('tg-stage-fill').style.width=validStage?(stage*20)+'%':'0%';
     document.querySelector('.tg-header-fields .form-field[data-tg-field="admin"]').style.display=tgVisible('admin',visibility)?'':'none';
+    if(el('tg-patient-view-modal').classList.contains('open'))renderTgPatientView();
     for(const key of ['name','phone']) {
       el('tg-patient-'+key+'-source').style.display=tgVisible(key,visibility)?'':'none';
       const source=selectedSources[key]?.source;
       el('tg-patient-'+key+'-source').textContent=!patient?.[key] ? '' : source==='telegram' ? 'Из Telegram · не проверено' : source==='staff' ? 'Указано сотрудником' : 'Источник не указан';
     }
   }
+  function renderTgPatientView(){
+    const fields=el('tg-patient-view-fields'),p=selectedPatient||{},visibility=selectedVisibility;fields.replaceChildren();
+    const add=(key,label,value)=>{if(key!=='name'&&!tgVisible(key,visibility))return;const row=text('div','','profile-row');row.append(text('span',label,'label'),text('span',value==null||value===''?'Не указано':String(value),'value'));fields.append(row);};
+    add('name','ФИО',p.name||selectedChatName||'Не указано');add('phone','Телефон',p.phone);add('age','Возраст',p.age);add('gender','Пол',({male:'Мужской',female:'Женский'}[p.gender]||''));
+    const assignee=selectedAssigneeId?window.crmStaff.find(u=>u.id===selectedAssigneeId):null;add('admin','Ответственный',selectedAssigneeId?(assignee?.active?assignee.name:'Неактивный сотрудник'):p.admin);add('doctor','Врач',p.doctor);
+    add('stage','Этап',({1:'1 · Первичный приём',2:'2 · Продажа плана лечения',3:'3 · Лечение',4:'4 · Профосмотр',5:'5 · Потенциальный клиент'}[p.stageNum]||''));
+    if(window.crmUser?.role!=='administrator'){add('bonuses','Бонусы',p.bonuses==null?'':p.bonuses+' ₽');add('plan','План лечения',p.plan);}
+    add('nospam','Отказ от рассылок',p.noSpam?'Да':'Нет');add('note','Заметка',p.note);
+  }
+  window.tgViewPatient=function(){if(!currentChat||!patientLoaded||el('tg-patient-view').disabled)return;renderTgPatientView();el('tg-patient-view-modal').classList.add('open');el('tg-patient-view-modal').querySelector('.modal').focus();};
+  window.tgClosePatientView=function(returnFocus=false){const modal=el('tg-patient-view-modal'),wasOpen=modal.classList.contains('open');modal.classList.remove('open');el('tg-patient-view-fields').replaceChildren();if(wasOpen&&returnFocus&&!el('tg-patient-view').disabled)el('tg-patient-view').focus();};
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&el('tg-patient-view-modal').classList.contains('open')){event.preventDefault();window.tgClosePatientView(true);}});
   window.tgEditPatient=function(){
     if(!currentChat || el('tg-patient-edit').disabled || isSavingPatient)return;
-    ++patientEditSeq;patientEditChat=currentChat;patientEditVersion=selectedPatientVersion;patientEditAssignee=selectedAssigneeId;patientEditAdmin=selectedPatient?.admin||'';
+    window.tgClosePatientView();++patientEditSeq;patientEditChat=currentChat;patientEditVersion=selectedPatientVersion;patientEditAssignee=selectedAssigneeId;patientEditAdmin=selectedPatient?.admin||'';
     for(const key of ['name','phone','doctor','age','gender','plan','note'])el('tg-pf-'+key).value=selectedPatient?.[key] ?? '';
     el('tg-pf-stage').value=selectedPatient?.stageNum==null?'':String(selectedPatient.stageNum);
     for(const key of ['bonuses'])el('tg-pf-'+key).value=selectedPatient?.[key] == null?'':String(selectedPatient[key]);
@@ -212,8 +225,8 @@
     } catch(e){if(e.message!=='session_changed'){if(chat===currentChat)status(e.message);toast(e.message);}}
     finally{isSending=false;updateButtons();}
   };
-  window.crmCaptureTelegramUi=()=>({selected:currentChat,composer:currentChat?el('tg-input').value:'',patient:patientEditChat&&el('tg-patient-modal').classList.contains('open')?{chat:patientEditChat,version:patientEditVersion,assignee:patientEditAssignee,admin:patientEditAdmin,fields:window.crmUiState.fields('tg-patient-modal')}:null});
-  window.crmRestoreTelegramUi=async function(saved){if(!saved?.selected)return true;if(!/^-?\d{1,20}$/.test(saved.selected))return false;await window.tgSelect(saved.selected);if(currentChat!==saved.selected||!patientLoaded)return false;el('tg-input').value=typeof saved.composer==='string'?saved.composer:'';if(saved.patient){const p=saved.patient;if(p.chat!==currentChat)return false;window.tgEditPatient();const changed=patientEditVersion!==p.version||patientEditAssignee!==p.assignee;patientEditVersion=p.version;patientEditAssignee=p.assignee;patientEditAdmin=p.admin;window.crmUiState.apply('tg-patient-modal',p.fields);if(changed)el('tg-patient-error').textContent='Карточка изменилась после открытия черновика. Скопируйте свои изменения и откройте карточку заново.';}return true;};
+  window.crmCaptureTelegramUi=()=>({selected:currentChat,composer:currentChat?el('tg-input').value:'',patientView:el('tg-patient-view-modal').classList.contains('open'),patient:patientEditChat&&el('tg-patient-modal').classList.contains('open')?{chat:patientEditChat,version:patientEditVersion,assignee:patientEditAssignee,admin:patientEditAdmin,fields:window.crmUiState.fields('tg-patient-modal')}:null});
+  window.crmRestoreTelegramUi=async function(saved){if(!saved?.selected)return true;if(!/^-?\d{1,20}$/.test(saved.selected))return false;await window.tgSelect(saved.selected);if(currentChat!==saved.selected||!patientLoaded)return false;el('tg-input').value=typeof saved.composer==='string'?saved.composer:'';if(saved.patient){const p=saved.patient;if(p.chat!==currentChat)return false;window.tgEditPatient();const changed=patientEditVersion!==p.version||patientEditAssignee!==p.assignee;patientEditVersion=p.version;patientEditAssignee=p.assignee;patientEditAdmin=p.admin;window.crmUiState.apply('tg-patient-modal',p.fields);if(changed)el('tg-patient-error').textContent='Карточка изменилась после открытия черновика. Скопируйте свои изменения и откройте карточку заново.';}else if(saved.patientView)window.tgViewPatient();return true;};
   window.crmRestoreSession=async function(){
     if(isLoggingIn)return;const token=readSession();if(!/^[a-zA-Z0-9_-]{43}$/.test(token)){writeSession('');window.crmUiState?.clear();showLogin();return;}
     isLoggingIn=true;const version=++sessionVersion;adminToken=token;el('tg-login-modal').classList.remove('open');el('crm-restore-modal').classList.remove('open');el('crm-restore-actions').hidden=true;setRestoreBusy(true);
