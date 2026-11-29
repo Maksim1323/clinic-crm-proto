@@ -160,7 +160,7 @@ const STAGES = [
     async function sendMessage() {
       if(!requireManual())return;const input=document.getElementById('msg-input'),p=DB.patients[currentPatientId],text=input.value.trim();if(!p||!text)return;
       const next={...p,history:[{type:'action',icon:'💬',title:'Заметка · сообщение не отправлено',date:nowLabel(),body:escapeHtml(text)},...p.history],preview:'Заметка: '+text.slice(0,40),unread:0};
-      try{await window.crmApi('/api/manual/patients/'+p.id,'PUT',{record:next,expectedVersion:p.version});if(input.value.trim()===text)input.value='';await window.crmRefreshManual();toast('Сохранено как заметка; сообщение не отправлено');}catch(e){if(e.message!=='session_changed')toast(e.message);}
+      try{await window.crmApi('/api/manual/patients/'+p.id,'PUT',{record:next,expectedVersion:p.version});if(input.value.trim()===text)input.value='';window.crmUiState?.capture();await window.crmRefreshManual();toast('Сохранено как заметка; сообщение не отправлено');}catch(e){if(e.message!=='session_changed')toast(e.message);}
     }
 
     function escapeHtml(s) {
@@ -552,6 +552,19 @@ const STAGES = [
         const safe=v=>escapeHtml(String(v ?? ''));const title=p.channelIcon==='📞'?p.phone:p.name;
         node.innerHTML=`<div class="sidebar-item-row"><div class="ch-icon">${safe(p.channelIcon)}</div><div class="ch-body"><div class="ch-top"><span class="ch-name">${safe(title)}</span>${p.unread ? `<span class="unread">${safe(p.unread)}</span>` : `<span class="ch-time">${safe(p.timeLabel)}</span>`}</div><div class="ch-preview">Карточка · ${safe(p.preview)}</div></div></div>`;list.appendChild(node);
       });updateInboxCount();
+    };
+    window.crmCaptureManualUi=function(){
+      const view=document.querySelector('.view.active')?.id?.replace('view-','')||'comms';
+      const patient=document.getElementById('patient-modal').classList.contains('open')?{mode:patientModalMode,id:patientModalMode==='create'?patientDraftId:document.getElementById('pf-id').value,version:patientEditVersion,fields:window.crmUiState.fields('patient-modal')}:null;
+      const task=document.getElementById('task-modal').classList.contains('open')?{id:editingTaskId||taskDraftId,creating:!editingTaskId,version:taskEditVersion,fields:window.crmUiState.fields('task-modal')}:null;
+      return {view,selected:window.tgHasSelectedChat?.()?null:currentPatientId,patient,task,manualText:document.getElementById('msg-input').value};
+    };
+    window.crmRestoreManualUi=function(saved,hasTelegram){
+      if(!saved||!manualReady)return false;
+      if(!hasTelegram&&saved.selected){if(!DB.patients[saved.selected])return false;selectPatient(saved.selected);document.getElementById('msg-input').value=typeof saved.manualText==='string'?saved.manualText:'';}
+      if(saved.patient){const p=saved.patient;if(p.mode==='edit'){if(!DB.patients[p.id])return false;selectPatient(p.id);openPatientModal('edit');const changed=patientEditVersion!==p.version;patientEditVersion=p.version;window.crmUiState.apply('patient-modal',p.fields);if(changed)showManualError('patient-save-error','Карточка изменилась после открытия черновика. Скопируйте свои изменения и откройте карточку заново.');}else if(p.mode==='create'&&/^p_[a-f0-9]{32}$/.test(p.id)){openPatientModal('create');patientDraftId=p.id;window.crmUiState.apply('patient-modal',p.fields);}else return false;}
+      if(saved.task){const task=saved.task;if(task.creating&&/^t_[a-f0-9]{32}$/.test(task.id)){openTaskEditor();taskDraftId=task.id;window.crmUiState.apply('task-modal',task.fields);}else{if(!TASKS.some(t=>t.id===task.id))return false;openTaskEditor(task.id);const changed=taskEditVersion!==task.version;taskEditVersion=task.version;window.crmUiState.apply('task-modal',task.fields);if(changed)showManualError('task-save-error','Задача изменилась после открытия черновика. Скопируйте свои изменения и откройте задачу заново.');}}
+      if(['comms','kanban','tasks'].includes(saved.view))showView(saved.view);return true;
     };
     renderInbox();
 

@@ -87,7 +87,7 @@
       await window.crmRefreshManual();
       if(version!==sessionVersion)return;
       if(!writeSession(adminToken))toast('Браузер не разрешает сохранить вход для обновления страницы.');el('tg-login-modal').classList.remove('open');
-      status('');showInbox(data.items);
+      status('');showInbox(data.items);window.crmUiState?.startFresh();
       if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
     } catch(e) {
       if(version===sessionVersion){if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});adminToken='';writeSession('');window.crmSetUser(null);window.crmClearManual();el('crm-login-error').textContent=e.message;setupLogin();}
@@ -97,7 +97,7 @@
     currentChat=null;patientLoaded=false;++patientRevision;++loadSequence;selectedChatName='';resetSummary();window.tgClosePatient();el('tg-linked-tasks').replaceChildren();el('tg-possible-duplicates').replaceChildren();renderTgPatient(null);el('demo-patient-col').style.display='none';el('comms-empty').style.display='';el('tg-patient-col').style.display='none';updateButtons();
   };
   window.tgLogout = function(){
-    if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});++sessionVersion;adminToken='';writeSession('');isLoggingIn=false;el('crm-login-submit').disabled=false;window.crmSetUser(null);window.crmAiReset?.();window.crmAssistantReset?.();window.crmCloseStaff?.();window.crmStaff=[];window.crmClearManual();window.tgShowDemo();el('tg-input').value='';el('tg-messages').replaceChildren();
+    if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});++sessionVersion;adminToken='';writeSession('');window.crmUiState?.clear();isLoggingIn=false;el('crm-login-submit').disabled=false;window.crmSetUser(null);window.crmAiReset?.();window.crmAssistantReset?.();window.crmCloseStaff?.();window.crmStaff=[];window.crmClearManual();window.tgShowDemo();el('tg-input').value='';el('tg-messages').replaceChildren();
     telegramItems=[];el('tg-chat-name').textContent='Выберите диалог';el('tg-alert-count').style.display='none';
     el('tg-handoff-status').textContent='Выберите чат';el('tg-handoff-reason').textContent='';el('tg-handoff-summary').textContent='';
     el('tg-take').style.display='none';el('tg-resume').style.display='none';el('crm-session-btn').textContent='Войти';
@@ -206,18 +206,20 @@
     isSending=true;updateButtons();
     try{
       await api('/api/telegram/conversations/'+encodeURIComponent(chat)+'/send','POST',{text:message,requestId});
-      if(chat===currentChat){if(input.value===original)input.value='';status('Сообщение отправлено через Telegram.');}
+      if(chat===currentChat){if(input.value===original)input.value='';window.crmUiState?.capture();status('Сообщение отправлено через Telegram.');}
       await tgRefresh(true);
     } catch(e){if(e.message!=='session_changed'){if(chat===currentChat)status(e.message);toast(e.message);}}
     finally{isSending=false;updateButtons();}
   };
+  window.crmCaptureTelegramUi=()=>({selected:currentChat,composer:currentChat?el('tg-input').value:'',patient:patientEditChat&&el('tg-patient-modal').classList.contains('open')?{chat:patientEditChat,version:patientEditVersion,assignee:patientEditAssignee,admin:patientEditAdmin,fields:window.crmUiState.fields('tg-patient-modal')}:null});
+  window.crmRestoreTelegramUi=async function(saved){if(!saved?.selected)return true;if(!/^-?\d{1,20}$/.test(saved.selected))return false;await window.tgSelect(saved.selected);if(currentChat!==saved.selected||!patientLoaded)return false;el('tg-input').value=typeof saved.composer==='string'?saved.composer:'';if(saved.patient){const p=saved.patient;if(p.chat!==currentChat)return false;window.tgEditPatient();const changed=patientEditVersion!==p.version||patientEditAssignee!==p.assignee;patientEditVersion=p.version;patientEditAssignee=p.assignee;patientEditAdmin=p.admin;window.crmUiState.apply('tg-patient-modal',p.fields);if(changed)el('tg-patient-error').textContent='Карточка изменилась после открытия черновика. Скопируйте свои изменения и откройте карточку заново.';}return true;};
   window.crmRestoreSession=async function(){
-    if(isLoggingIn)return;const token=readSession();if(!/^[a-zA-Z0-9_-]{43}$/.test(token)){writeSession('');showLogin();return;}
+    if(isLoggingIn)return;const token=readSession();if(!/^[a-zA-Z0-9_-]{43}$/.test(token)){writeSession('');window.crmUiState?.clear();showLogin();return;}
     isLoggingIn=true;const version=++sessionVersion;adminToken=token;el('tg-login-modal').classList.remove('open');el('crm-restore-modal').classList.add('open');el('crm-restore-title').textContent='Восстанавливаем вход';el('crm-restore-message').textContent='Проверяем сессию…';el('crm-restore-actions').hidden=true;
     try{const user=await api('/api/auth/me');if(version!==sessionVersion)return;window.crmSetUser(user);const data=await api('/api/telegram/conversations');if(version!==sessionVersion)return;await window.crmRefreshManual();if(version!==sessionVersion)return;
-      el('crm-restore-modal').classList.remove('open');status('');showInbox(data.items);if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
+      status('');showInbox(data.items);await window.crmUiState?.restore();if(version!==sessionVersion)return;el('crm-restore-modal').classList.remove('open');if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
     }catch(e){if(version!==sessionVersion)return;adminToken='';window.crmSetUser(null);window.crmClearManual();window.tgShowDemo();
-      if(e.status===401){writeSession('');showLogin();el('crm-login-error').textContent='Сессия завершена. Войдите снова.';}
+      if(e.status===401){writeSession('');window.crmUiState?.clear();showLogin();el('crm-login-error').textContent='Сессия завершена. Войдите снова.';}
       else{el('crm-restore-title').textContent='Не удалось восстановить вход';el('crm-restore-message').textContent='Не удалось проверить сессию. Попробуйте ещё раз — повторно вводить пароль не нужно.';el('crm-restore-actions').hidden=false;}
     }finally{if(version===sessionVersion)isLoggingIn=false;}
   };
@@ -258,6 +260,12 @@
       });
     }catch(e){if(version===staffWindowVersion&&sequence===staffLoadSequence)el('staff-error').textContent=e.message;}
   };
+  window.crmCaptureStaffUi=function(){if(!el('crm-staff-modal').classList.contains('open'))return null;return {name:el('staff-name').value,role:el('staff-role').value,auditOpen:!el('crm-audit-list').hidden,drafts:Array.from(staffDrafts,([id,d])=>({id,role:d.role,expectedRole:d.expectedRole})),saved:Array.from(staffSaved),passwordWasEntered:Array.from(staffDrafts.values()).some(d=>!!d.password)};};
+  window.crmRestoreStaffUi=async function(data){await window.crmOpenStaff();if(!window.crmUser||!el('crm-staff-modal').classList.contains('open'))return;if(typeof data.name==='string')el('staff-name').value=data.name;if(roleLabel[data.role])el('staff-role').value=data.role;
+    for(const entry of Array.isArray(data.drafts)?data.drafts:[]){const draft=staffDrafts.get(entry.id),row=Array.from(el('crm-staff-list').children).find(x=>x.dataset.staffId===entry.id);if(!draft||!row||!roleLabel[entry.role]||!roleLabel[entry.expectedRole])continue;if(entry.role!==entry.expectedRole){draft.expectedRole=entry.expectedRole;const select=row.querySelector('select');select.value=entry.role;select.dispatchEvent(new Event('change',{bubbles:true}));}}
+    for(const id of Array.isArray(data.saved)?data.saved:[]){const row=Array.from(el('crm-staff-list').children).find(x=>x.dataset.staffId===id);if(row){staffSaved.add(id);const button=Array.from(row.querySelectorAll('button')).find(b=>b.textContent==='Сохранить изменения');if(button)button.classList.add('save-confirmed');const status=row.querySelector('[role=status]'),draft=staffDrafts.get(id);if(status&&draft)status.hidden=draft.role===draft.expectedRole;}}
+    if(data.passwordWasEntered)el('staff-error').textContent='Незавершённый пароль не восстановлен. Введите его заново.';if(data.auditOpen)await window.crmShowAudit();
+  };
   window.crmCreateStaff=async function(){
     const button=el('staff-create'),name=el('staff-name').value.trim(),role=el('staff-role').value;if(button.disabled)return;
     if(!name){el('staff-error').textContent='Укажите ФИО сотрудника.';return;}
@@ -282,5 +290,5 @@
   window.crmShowAudit=async function(){const box=el('crm-audit-list'),sequence=++auditSequence;if(!box.hidden){box.hidden=true;box.textContent='';el('crm-audit-toggle').setAttribute('aria-expanded','false');return;}box.hidden=false;box.textContent='Загрузка…';el('crm-audit-toggle').setAttribute('aria-expanded','true');try{const data=await api('/api/manage/audit');if(sequence!==auditSequence||box.hidden)return;box.textContent=data.items.map(x=>new Date(x.at).toLocaleString('ru-RU')+' · '+x.actorName+' · '+({patient_deleted:'удалил карточку',task_detached_after_patient_delete:'отвязал задачу от удалённой карточки',account_created:'создал сотрудника',account_updated:'изменил сотрудника',account_deleted:'удалил сотрудника',task_reassigned_deleted_staff:'передал задачу при удалении сотрудника',password_changed:'сменил пароль',preferences_updated:'изменил настройки полей',record_created:'создал запись',record_updated:'изменил запись',automatic_stage_task_created:'создал задачу при смене этапа',telegram_patient_updated:'изменил карточку Telegram',conversation_assigned:'назначил ответственного',conversation_taken:'взял диалог',conversation_resumed:'вернул диалог ИИ',telegram_send_requested:'запросил отправку сообщения',webhook_setup:'настроил webhook',ai_settings_published:'опубликовал настройки ИИ',ai_settings_restored:'восстановил настройки ИИ',ai_auto_assigned:'автоматически назначил диалог',case_status_changed:'изменил статус обращения',conversation_patient_link_changed:'изменил связь с карточкой',staff_assistant_context_requested:'запросил обработку диалога помощником',staff_assistant_proposal_prepared:'подготовил предложение задачи',staff_assistant_task_confirmed:'подтвердил задачу помощника',login_success:'вошёл в систему',login_failed:'неудачная попытка входа',logout:'вышел из системы'}[x.action]||x.action)+' · '+x.type+' '+x.resourceId+(x.status?' · '+x.previousStatus+' → '+x.status:'')+(x.action==='conversation_patient_link_changed'?' · '+(x.previousPatientId||'нет')+' → '+(x.patientId||'нет'):'')).join('\n')||'Пока нет событий';}catch(e){if(sequence===auditSequence&&!box.hidden)box.textContent=e.message;}};
   el('tg-pf-phone').addEventListener('input',()=>el('tg-patient-duplicates').replaceChildren());
   // One shared CRM entry point; Telegram does not need a separate login.
-  if(readSession())window.crmRestoreSession();else showLogin();
+  if(readSession())window.crmRestoreSession();else{window.crmUiState?.clear();showLogin();}
 })();
