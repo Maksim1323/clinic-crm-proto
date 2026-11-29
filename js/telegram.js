@@ -230,6 +230,7 @@
   function lockStaffPending(locked){el('crm-staff-list').inert=locked;el('staff-name').disabled=locked;el('staff-role').disabled=locked;el('staff-download').disabled=locked;}
   function secureHex(bytes){if(!window.crypto?.getRandomValues)throw Error('Для создания сотрудника откройте сайт по HTTPS.');const out=new Uint8Array(bytes);window.crypto.getRandomValues(out);return Array.from(out,b=>b.toString(16).padStart(2,'0')).join('');}
   window.crmCloseStaff=()=>{++staffWindowVersion;++staffLoadSequence;++auditSequence;el('crm-audit-list').hidden=true;el('crm-audit-list').textContent='';el('crm-audit-toggle').setAttribute('aria-expanded','false');staffDrafts.clear();staffSaved=false;el('staff-save').classList.remove('save-confirmed');lockStaffPending(false);el('crm-staff-list').replaceChildren();el('crm-staff-modal').classList.remove('open');};
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&el('crm-staff-modal').classList.contains('open')&&!el('staff-save').disabled){event.preventDefault();window.crmCloseStaff();el('crm-staff-btn').focus();}});
   window.crmOpenStaff=async function(){
     el('crm-staff-modal').classList.add('open');el('staff-error').textContent='';const version=staffWindowVersion,sequence=++staffLoadSequence;
     try{const data=await api('/api/manage/staff');if(version!==staffWindowVersion||sequence!==staffLoadSequence||!el('crm-staff-modal').classList.contains('open'))return;staffVaultReady=!!data.vaultReady;const box=el('crm-staff-list');box.replaceChildren();
