@@ -46,7 +46,8 @@
   window.getTelegramPatientOptions=()=>telegramItems.map(c=>({id:c.id,name:c.name}));
   function status(message) { el('tg-status').textContent=message; }
   function updateButtons() { el('tg-send-btn').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-resume').disabled=!currentChat || !patientLoaded || isSending || isResuming;el('tg-patient-edit').disabled=!currentChat || !patientLoaded; }
-  function showLogin() {el('crm-restore-modal').classList.remove('open');el('crm-login-error').textContent='';el('tg-login-modal').classList.add('open');setupLogin();setTimeout(()=>el('crm-login-username').focus(),30);}
+  function setRestoreBusy(busy){document.body.setAttribute('aria-busy',String(busy));document.querySelectorAll('header.app-header,.main-wrap,.modal-bg:not(#crm-restore-modal)').forEach(node=>{if(busy)node.setAttribute('inert','');else node.removeAttribute('inert');});}
+  function showLogin() {setRestoreBusy(false);el('crm-restore-modal').classList.remove('open');el('crm-login-error').textContent='';el('tg-login-modal').classList.add('open');setupLogin();setTimeout(()=>el('crm-login-username').focus(),30);}
   function closeUserMenu(){el('crm-user-menu').hidden=true;el('crm-user-toggle').setAttribute('aria-expanded','false');}
   window.crmToggleUserMenu=function(){if(!adminToken||!window.crmUser)return;const menu=el('crm-user-menu');menu.hidden=!menu.hidden;el('crm-user-toggle').setAttribute('aria-expanded',String(!menu.hidden));};
   document.addEventListener('click',event=>{if(!el('crm-user-account').contains(event.target))closeUserMenu();});
@@ -215,12 +216,12 @@
   window.crmRestoreTelegramUi=async function(saved){if(!saved?.selected)return true;if(!/^-?\d{1,20}$/.test(saved.selected))return false;await window.tgSelect(saved.selected);if(currentChat!==saved.selected||!patientLoaded)return false;el('tg-input').value=typeof saved.composer==='string'?saved.composer:'';if(saved.patient){const p=saved.patient;if(p.chat!==currentChat)return false;window.tgEditPatient();const changed=patientEditVersion!==p.version||patientEditAssignee!==p.assignee;patientEditVersion=p.version;patientEditAssignee=p.assignee;patientEditAdmin=p.admin;window.crmUiState.apply('tg-patient-modal',p.fields);if(changed)el('tg-patient-error').textContent='Карточка изменилась после открытия черновика. Скопируйте свои изменения и откройте карточку заново.';}return true;};
   window.crmRestoreSession=async function(){
     if(isLoggingIn)return;const token=readSession();if(!/^[a-zA-Z0-9_-]{43}$/.test(token)){writeSession('');window.crmUiState?.clear();showLogin();return;}
-    isLoggingIn=true;const version=++sessionVersion;adminToken=token;el('tg-login-modal').classList.remove('open');el('crm-restore-modal').classList.add('open');el('crm-restore-title').textContent='Восстанавливаем вход';el('crm-restore-message').textContent='Проверяем сессию…';el('crm-restore-actions').hidden=true;
+    isLoggingIn=true;const version=++sessionVersion;adminToken=token;el('tg-login-modal').classList.remove('open');el('crm-restore-modal').classList.remove('open');el('crm-restore-actions').hidden=true;setRestoreBusy(true);
     try{const user=await api('/api/auth/me');if(version!==sessionVersion)return;window.crmSetUser(user);const data=await api('/api/telegram/conversations');if(version!==sessionVersion)return;await window.crmRefreshManual();if(version!==sessionVersion)return;
-      status('');showInbox(data.items);await window.crmUiState?.restore();if(version!==sessionVersion)return;el('crm-restore-modal').classList.remove('open');if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
+      status('');showInbox(data.items);await window.crmUiState?.restore();if(version!==sessionVersion)return;setRestoreBusy(false);el('crm-restore-modal').classList.remove('open');if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
     }catch(e){if(version!==sessionVersion)return;adminToken='';window.crmSetUser(null);window.crmClearManual();window.tgShowDemo();
       if(e.status===401){writeSession('');window.crmUiState?.clear();showLogin();el('crm-login-error').textContent='Сессия завершена. Войдите снова.';}
-      else{el('crm-restore-title').textContent='Не удалось восстановить вход';el('crm-restore-message').textContent='Не удалось проверить сессию. Попробуйте ещё раз — повторно вводить пароль не нужно.';el('crm-restore-actions').hidden=false;}
+      else{setRestoreBusy(false);el('crm-restore-modal').classList.add('open');el('crm-restore-title').textContent='Не удалось восстановить вход';el('crm-restore-message').textContent='Не удалось проверить сессию. Попробуйте ещё раз — повторно вводить пароль не нужно.';el('crm-restore-actions').hidden=false;}
     }finally{if(version===sessionVersion)isLoggingIn=false;}
   };
   window.crmForgetSession=function(){if(!adminToken)adminToken=readSession();window.tgLogout();};
