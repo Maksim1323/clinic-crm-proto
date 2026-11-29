@@ -14,7 +14,6 @@ const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('./workflow/
 const manual=require('./workflow/manual-records');
 const identity=require('./workflow/identity');
 const vault=require('./workflow/staff-password-vault');
-const staffXlsx=require('./workflow/staff-xlsx-import');
 const aiSettings=require('./workflow/ai-settings');
 const patientSearch=require('./workflow/patient-search');
 const staffAssistant=require('./workflow/staff-assistant');
@@ -37,7 +36,7 @@ function createServer(options={}) {
   const authFailures=new Map();
   function limitBootstrap(req){const key=req.socket.remoteAddress||'unknown',now=Date.now(),r=(authFailures.get(key)||[]).filter(t=>now-t<60000);if(r.length>=10)return false;r.push(now);authFailures.set(key,r);return true;}
   const deny=(status,message)=>Object.assign(new Error(message),{httpStatus:status});
-  async function body(req,max=64*1024){let size=0,chunks=[];for await(const part of req){size+=part.length;if(size>max)throw Error('too_large');chunks.push(part);}if(!size)return {};try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch(_){throw Error('bad_json');}}
+  async function body(req){let size=0,chunks=[];for await(const part of req){size+=part.length;if(size>64*1024)throw Error('too_large');chunks.push(part);}if(!size)return {};try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch(_){throw Error('bad_json');}}
   const response=(status,data)=>({status,data});
   const error=(status,message)=>response(status,{error:message});
   function autoAssign(state,c,preferred){
@@ -205,12 +204,6 @@ function createServer(options={}) {
       }
       if(req.method==='GET'&&pathname==='/api/manage/staff-credentials'){
         const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');if(!vault.usable(s,vaultKey))return error(503,vaultIssue);const users=Object.values(s.staffUsers).filter(x=>x.role!=='manager').map(x=>({...identity.publicUser(x),exportPassword:vault.get(s,vaultKey,x)}));identity.audit(s,u,'staff_credentials_exported','staff','');return response(200,{users});});return json(res,r.status,r.data);
-      }
-      if(req.method==='POST'&&pathname==='/api/manage/staff-credentials/import'){
-        if(actor.role!=='manager')return fail(res,403,'Только управляющий.');const d=await body(req,400*1024);let rows;try{rows=await staffXlsx.readRows(d.file);}catch(_){return fail(res,400,'Не удалось прочитать Excel. Выберите файл XLSX из CRM размером до 256 КБ.');}
-        const snapshot=await tx((s,u)=>{if(u.role!=='manager')throw deny(403,'Только управляющий.');if(!vault.usable(s,vaultKey))throw deny(503,vaultIssue);return Object.values(s.staffUsers).filter(x=>x.role!=='manager').map(x=>({id:x.id,login:x.login,secret:x.password,revision:x.passwordRevision||null}));});
-        const index=new Map(snapshot.map(x=>[x.login.toLowerCase(),x])),seen=new Set(),valid=[];let skipped=0;for(const row of rows){const login=row.login.toLowerCase(),user=index.get(login);if(seen.has(login)||!user){skipped++;continue;}seen.add(login);if(await identity.passwordMatches(row.password,user.secret))valid.push({user,password:row.password});else skipped++;}
-        const r=await tx((s,u)=>{if(u.role!=='manager')throw deny(403,'Только управляющий.');if(!vault.usable(s,vaultKey))throw deny(503,vaultIssue);let imported=0;for(const item of valid){const current=s.staffUsers[item.user.id];if(!current||current.role==='manager'||current.password.hash!==item.user.secret.hash||current.password.salt!==item.user.secret.salt||(current.passwordRevision||null)!==item.user.revision){skipped++;continue;}vault.put(s,vaultKey,current,item.password);imported++;}identity.audit(s,u,'staff_credentials_imported','staff','');Object.assign(s.audit.at(-1),{imported,skipped});return {imported,skipped};});return json(res,200,r);
       }
       const staffMatch=pathname.match(/^\/api\/manage\/staff\/(u_[a-f0-9]{32})$/);
       if(req.method==='DELETE'&&staffMatch){const d=await body(req);const r=await tx((s,u)=>{const result=identity.removeStaff(s,u,staffMatch[1],d.confirmed);if(!result.error)vault.remove(s,staffMatch[1]);return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
