@@ -270,6 +270,7 @@
     }
     .stage-option:hover, .stage-option.selected { border-color: #14b8a6; background: #f0fdfa; }
     .modal-actions { display: flex; gap: 8px; margin-top: 20px; }
+    .modal-actions[hidden] { display: none; }
     .modal-actions button {
       flex: 1; padding: 10px; border-radius: 12px; border: 1px solid #e2e8f0;
       background: #fff; cursor: pointer; font-size: 14px; font-weight: 500;
