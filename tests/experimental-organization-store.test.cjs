@@ -503,3 +503,41 @@ test('test-only webhook creates per-clinic AI jobs consumed by a simulated worke
  // Employee takeover after receiving a webhook cancels the still-queued reply.
  assert.equal(await hook(botB,12,'Ещё вопрос'),200);const take=await fetch(root+'/api/telegram/conversations/42/take',{method:'POST',headers:{authorization:'Bearer '+ub.token,'content-type':'application/json'},body:'{}'});assert.equal(take.status,200);assert.deepEqual(await worker.runOnce(other),{status:'idle'});assert.equal((await chat(ub.token)).mode,'assigned');
 });
+
+test('local AI scheduler fairly progresses other clinics while one simulated send is blocked',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry'),{openExperimentalTenantAiSimulation}=require('../src/workflow/experimental-tenant-ai-simulation'),{openExperimentalTenantAiScheduler}=require('../src/workflow/experimental-tenant-ai-scheduler');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());const third='org_ffffffffffffffffffffffffffffffff',fourth='org_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+ const state=text=>({updates:[],conversations:{'42':{id:'42',mode:'ai',messages:[{direction:'in',text}]}},sends:{},jobs:[{id:'job_10',updateId:10,chatId:'42',settingsVersion:0,stage:'queued'}]});
+ await store.create('first','Первая',state('первая'));await store.create(other,'Вторая',state('вторая'));await store.create(third,'Третья',state('третья'));await store.create(fourth,'Без бота',state('четвёртая'));
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>({id:Number(token.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());const ta='123456:'+'a'.repeat(35),tb='654321:'+'b'.repeat(35),tc='234567:'+'c'.repeat(35);await bots.connect('first',ta);await bots.connect(other,tb);await bots.connect(third,tc);
+ assert.deepEqual(await store.pendingOrganizations('',2),['first',other]);assert.deepEqual(await store.pendingOrganizations(other,20),[third]);await assert.rejects(store.pendingOrganizations('',101),/invalid_scan/);
+ let notify,release,secondDone,thirdDone;const entered=new Promise(r=>{notify=r;}),gate=new Promise(r=>{release=r;}),second=new Promise(r=>{secondDone=r;}),last=new Promise(r=>{thirdDone=r;}),sends=[];
+ const simulated=openExperimentalTenantAiSimulation({store,bots,simulateAI:async history=>({action:'reply',reply:'Ответ: '+history}),simulateTelegram:async x=>{sends.push(x);if(x.token===ta){notify();await gate;}return {status:'sent',messageId:77};}});
+ const worker={runOnce:async id=>{const result=await simulated.runOnce(id);if(id===other)secondDone();if(id===third)thirdDone();return result;}};
+ const scheduler=openExperimentalTenantAiScheduler({store,worker,batchSize:10,concurrency:2});t.after(()=>scheduler.stop());
+ await scheduler.tick();await entered;await second;await new Promise(setImmediate);await scheduler.tick();await last;assert.equal(sends.length,3);assert.deepEqual(sends.map(x=>x.token).sort(),[ta,tb,tc].sort());
+ let stopped=false;const stopping=scheduler.stop().then(()=>{stopped=true;});await new Promise(setImmediate);assert.equal(stopped,false,'stop waits for in-flight work');release();await stopping;assert.equal(stopped,true);await scheduler.tick();assert.equal(sends.length,3);
+ for(const id of ['first',other,third])assert.equal(await store.transact(id,s=>s.conversations['42'].messages.length),2);assert.equal(await store.transact(fourth,s=>s.jobs[0].stage),'queued');
+});
+
+test('local AI scheduler cleans obsolete jobs and automatically processes future work',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry'),{openExperimentalTenantAiSimulation}=require('../src/workflow/experimental-tenant-ai-simulation'),{openExperimentalTenantAiScheduler}=require('../src/workflow/experimental-tenant-ai-scheduler');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());await store.create('first','Первая',{updates:[],conversations:{'42':{id:'42',mode:'ai',messages:[{direction:'in',text:'тест'}]}},sends:{},jobs:[{id:'missing',updateId:1,chatId:'999',stage:'queued'},{id:'job_2',updateId:2,chatId:'42',settingsVersion:0,stage:'queued'}]});
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>({id:Number(token.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());await bots.connect('first','123456:'+'a'.repeat(35));
+ let notify;const delivered=new Promise(r=>{notify=r;});let count=0;const simulation=openExperimentalTenantAiSimulation({store,bots,simulateAI:async()=>({action:'reply',reply:'Здравствуйте'}),simulateTelegram:async()=>{count++;notify();return {status:'sent',messageId:1};}});
+ const scheduler=openExperimentalTenantAiScheduler({store,worker:simulation,intervalMs:25});t.after(()=>scheduler.stop());scheduler.start();scheduler.start();await delivered;await scheduler.stop();assert.equal(count,1);
+ const s=await store.transact('first',x=>structuredClone(x));assert.equal(s.jobs[0].stage,'done');assert.equal(s.jobs[1].stage,'done');assert.equal(s.conversations['42'].messages.length,2);assert.throws(()=>scheduler.start(),/scheduler_stopped/);
+});
+
+test('two local AI schedulers cannot send the same job twice',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry'),{openExperimentalTenantAiSimulation}=require('../src/workflow/experimental-tenant-ai-simulation'),{openExperimentalTenantAiScheduler}=require('../src/workflow/experimental-tenant-ai-scheduler');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());await store.create('first','Первая',{updates:[],conversations:{'42':{id:'42',mode:'ai',messages:[{direction:'in',text:'тест'}]}},sends:{},jobs:[{id:'job_1',updateId:1,chatId:'42',settingsVersion:0,stage:'queued'}]});
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>({id:Number(token.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());await bots.connect('first','123456:'+'a'.repeat(35));
+ let notify,release,count=0;const entered=new Promise(r=>{notify=r;}),gate=new Promise(r=>{release=r;});const worker=openExperimentalTenantAiSimulation({store,bots,simulateAI:async()=>({action:'reply',reply:'Здравствуйте'}),simulateTelegram:async()=>{count++;notify();await gate;return {status:'sent',messageId:77};}});
+ const s1=openExperimentalTenantAiScheduler({store,worker}),s2=openExperimentalTenantAiScheduler({store,worker});t.after(()=>Promise.all([s1.stop(),s2.stop()]));
+ await Promise.all([s1.tick(),s2.tick()]);await entered;await Promise.all([s1.tick(),s2.tick()]);assert.equal(count,1);release();await Promise.all([s1.stop(),s2.stop()]);
+ const state=await store.transact('first',x=>structuredClone(x));assert.equal(state.conversations['42'].messages.length,2);assert.equal(Object.values(state.sends).length,1);assert.equal(count,1);
+});

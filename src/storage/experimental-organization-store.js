@@ -113,6 +113,15 @@ function openExperimentalStore(databaseUrl){
    if(bot.rowCount!==1)throw Error('bot_changed');
   });return {organizationId:id,value};
  }
+ // Internal local-test scheduler hint, not a claim or authorization. Work is
+ // rechecked and claimed under organization/bot locks before any side effect.
+ async function pendingOrganizations(after='',limit=20){
+  await ready;if(typeof after!=='string'||after&&!ID.test(after)||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('invalid_scan');
+  const r=await pool.query(`SELECT o.id FROM crm_org_experiment.organizations o JOIN crm_org_experiment.bots b ON b.organization_id=o.id
+   WHERE o.id>$1 AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.payload->'jobs') j WHERE j->>'stage'='queued' AND j->>'kind' IS DISTINCT FROM 'notice')
+   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(o.payload->'jobs') j WHERE j->>'stage' IN ('generating','sending')) ORDER BY o.id LIMIT $2`,[after,limit]);
+  return r.rows.map(x=>x.id);
+ }
  // Experimental login: lookup is server-side and the account is rechecked
  // under its clinic lock after the expensive password verification.
  async function login(loginName,password){
@@ -208,6 +217,6 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,transactWithBot,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,login,register,recoverAfterTestShutdown,migrateLegacy,close:()=>pool.end()};
+ return {ready,create,transact,transactWithBot,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,pendingOrganizations,login,register,recoverAfterTestShutdown,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};

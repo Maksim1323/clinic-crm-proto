@@ -19,10 +19,19 @@ function openExperimentalTenantAiClaim(store){
   return store.transactWithBot(org,bot,s=>{
    // Never steal an expired reservation automatically; recovery must be offline.
    if(s.jobs.some(j=>j.stage==='generating'||j.stage==='sending'))return null;
-   const job=s.jobs.find(j=>j.stage==='queued'&&j.kind!=='notice');if(!job)return null;
-   const c=s.conversations[job.chatId],active=settings.current(s);
-   if(!c||!Array.isArray(c.messages)||!['ai','waiting'].includes(c.mode)||c.waitingPaused||active.version!==(job.settingsVersion??0))return null;
-   if((job.kind==='waiting_reply')!==(c.mode==='waiting'))return null;
+   let job,c,active;
+   // Invalid or obsolete queued jobs must not starve all later clinic work.
+   // For uncertain state, stop automation and leave a human-readable handoff.
+   for(let checked=0;checked<100;checked++){
+    job=s.jobs.find(j=>j.stage==='queued'&&j.kind!=='notice');if(!job)return null;
+    c=s.conversations[job.chatId];active=settings.current(s);
+    const eligible=c&&Array.isArray(c.messages)&&['ai','waiting'].includes(c.mode)&&!c.waitingPaused&&active.version===(job.settingsVersion??0)&&((job.kind==='waiting_reply')===(c.mode==='waiting'));
+    if(eligible)break;
+    job.stage='done';
+    if(c&&Array.isArray(c.messages)&&c.mode!=='assigned'&&!c.waitingPaused){c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;c.waitingPaused=true;c.handoff={reason:'Задание устарело — проверьте диалог',summary:shortContext(c),at:new Date().toISOString()};}
+    job=null;
+   }
+   if(!job)return null;
    const owner=crypto.randomUUID(),now=Date.now();
    job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='generating';job.botRevision=bot.revision;job.botRoute=bot.route;
    job.claimMode=c.mode;job.claimModeVersion=c.modeVersion||0;job.claimSettingsVersion=active.version;job.claimHistoryHash=historyHash(c);
