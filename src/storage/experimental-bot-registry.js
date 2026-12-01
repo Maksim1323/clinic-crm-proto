@@ -1,9 +1,12 @@
 'use strict';
-// Local-only experiment. No HTTP endpoints, webhooks, network calls or production
-// configuration use this module. Authorization must be enforced by the caller.
+// Local-only experiment. Verification is injected, never uses production config.
+// User-facing calls must use connectForToken, not trusted internal connect.
 const crypto=require('node:crypto');
 const {Pool}=require('pg');
 const {openExperimentalStore}=require('./experimental-organization-store');
+const {preview}=require('./tenant-migration-preview');
+const identity=require('../workflow/identity');
+const {isDeepStrictEqual}=require('node:util');
 const ID=/^(?:first|org_[a-f0-9]{32})$/;
 const TOKEN=/^([0-9]{5,15}):[a-zA-Z0-9_-]{20,128}$/;
 const digest=x=>crypto.createHash('sha256').update(x).digest('hex');
@@ -22,12 +25,17 @@ function openExperimentalBots({databaseUrl,key,verify}){
   organization_id text PRIMARY KEY REFERENCES crm_org_experiment.organizations(id),
   bot_id text UNIQUE NOT NULL, route_id text UNIQUE NOT NULL, secret_hash text UNIQUE NOT NULL,
   revision integer NOT NULL CHECK(revision>0), token_box jsonb NOT NULL, secret_box jsonb NOT NULL)`);})();
- async function connect(orgId,token){
+ async function connectInternal(orgId,token,sessionToken){
   await ready;if(!ID.test(orgId)||typeof token!=='string')throw Error('invalid_bot');const match=TOKEN.exec(token);if(!match)throw Error('invalid_bot');
   let info;try{info=await verify(token);}catch(_){throw Error('bot_verification_failed');}
   if(!info||info.is_bot!==true||String(info.id)!==match[1])throw Error('bot_verification_failed');
   const c=await pool.connect();try{
    await c.query('BEGIN');const org=await c.query('SELECT payload FROM crm_org_experiment.organizations WHERE id=$1 FOR UPDATE',[orgId]);if(org.rowCount!==1)throw Error('organization_not_found');
+   const state=org.rows[0].payload;let actor;
+   if(sessionToken!==undefined){
+    const same=await c.query('SELECT payload=$2::jsonb AS same FROM crm_org_experiment.organizations WHERE id=$1',[orgId,JSON.stringify(state)]);if(!same.rows[0].same)throw Error('roundtrip_mismatch');
+    actor=identity.resolve(state,sessionToken);if(!actor)throw Error('unauthorized');if(actor.role!=='manager')throw Error('forbidden');
+   }
    // Do not reconnect while a send is in flight or its outcome has not been
    // explicitly reviewed. Never treat an unknown outcome as a failed send.
    if(Object.values(org.rows[0].payload.sends||{}).some(x=>x?.status==='pending'||(x?.status==='unknown'&&!x.reviewedAt)))throw Error('bot_send_pending');
@@ -37,8 +45,21 @@ function openExperimentalBots({databaseUrl,key,verify}){
    const tokenBox=seal(key,orgId,match[1],revision,'token',token),secretBox=seal(key,orgId,match[1],revision,'secret',secret);
    await c.query(`INSERT INTO crm_org_experiment.bots(organization_id,bot_id,route_id,secret_hash,revision,token_box,secret_box)
     VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb) ON CONFLICT (organization_id) DO UPDATE SET bot_id=EXCLUDED.bot_id,route_id=EXCLUDED.route_id,secret_hash=EXCLUDED.secret_hash,revision=EXCLUDED.revision,token_box=EXCLUDED.token_box,secret_box=EXCLUDED.secret_box`,[orgId,match[1],route,digest(secret),revision,JSON.stringify(tokenBox),JSON.stringify(secretBox)]);
+   if(actor){
+    identity.audit(state,actor,'experimental_bot_connected','integration','telegram');preview(state);
+    const saved=await c.query('UPDATE crm_org_experiment.organizations SET payload=$2::jsonb,revision=revision+1 WHERE id=$1 RETURNING payload',[orgId,JSON.stringify(state)]);
+    if(!isDeepStrictEqual(saved.rows[0].payload,state))throw Error('roundtrip_mismatch');
+   }
    await c.query('COMMIT');return {route,secret,revision};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});if(e.code==='23505')throw Error('bot_already_connected');throw e;}finally{c.release();}
+ }
+ const connect=(orgId,token)=>connectInternal(orgId,token,undefined);
+ async function connectForToken(sessionToken,token){
+  // Fail before verification for non-managers; recheck under the organization
+  // lock after verification in case logout or a role change races the request.
+  await guard.transactByToken(sessionToken,(_s,u)=>{if(u.role!=='manager')throw Error('forbidden');});
+  const orgId=await guard.organizationForToken(sessionToken);
+  await connectInternal(orgId,token,sessionToken);return {connected:true};
  }
  async function route(routeId,secret){
   await ready;if(typeof routeId!=='string'||!/^[a-zA-Z0-9_-]{32}$/.test(routeId)||typeof secret!=='string'||!/^[a-zA-Z0-9_-]{43}$/.test(secret))return null;
@@ -55,6 +76,6 @@ function openExperimentalBots({databaseUrl,key,verify}){
   await ready;if(!ID.test(orgId))throw Error('invalid_bot');const r=await pool.query('SELECT * FROM crm_org_experiment.bots WHERE organization_id=$1',[orgId]);if(r.rowCount!==1)return null;
   const row=r.rows[0];return {token:unseal(key,orgId,row.bot_id,row.revision,'token',row.token_box),secret:unseal(key,orgId,row.bot_id,row.revision,'secret',row.secret_box),route:row.route_id,revision:row.revision};
  }
- return {ready,connect,route,credentials,close:async()=>{await pool.end();await guard.close();}};
+ return {ready,connect,connectForToken,route,credentials,close:async()=>{await pool.end();await guard.close();}};
 }
 module.exports={openExperimentalBots};

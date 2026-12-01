@@ -214,6 +214,14 @@ function createServer(options={}) {
       await tx(()=>null);
       if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>identity.publicUser(u)));
       if(req.method==='POST'&&pathname==='/api/auth/logout'){await tx((s,u)=>{delete s.staffSessions[identity.hash(token)];identity.audit(s,u,'logout','auth','');});return json(res,200,{ok:true});}
+      // Local test registry only; it verifies synthetic bot identities and does
+      // not configure a real Telegram webhook. Organization comes from session.
+      if(testOrganizations&&testBots&&req.method==='POST'&&pathname==='/api/telegram/test-bot'){
+        if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');
+        const d=await body(req);if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).length!==1||typeof d.botToken!=='string')return fail(res,400,'Проверьте данные бота.');
+        try{await testBots.connectForToken(token,d.botToken);return json(res,200,{connected:true});}
+        catch(e){if(e.message==='unauthorized')return fail(res,401,'Сессия закончилась. Войдите снова.');if(e.message==='forbidden')return fail(res,403,'Только управляющий.');if(e.message==='invalid_bot'||e.message==='bot_verification_failed')return fail(res,400,'Не удалось проверить бота.');if(e.message==='bot_already_connected')return fail(res,409,'Этот бот уже подключён к другой клинике.');if(e.message==='bot_send_pending')return fail(res,409,'Сначала проверьте ожидающие или неизвестные отправки.');throw e;}
+      }
       if(req.method==='POST'&&pathname==='/api/auth/password'){
         const d=await body(req);if(typeof d.currentPassword!=='string'||Buffer.byteLength(d.currentPassword)>512||typeof d.newPassword!=='string'||d.newPassword.length<8||Buffer.byteLength(d.newPassword)>512)return fail(res,400,'Новый пароль: не менее 8 символов.');
         const previous=actor.password,valid=await identity.passwordMatches(d.currentPassword,previous);if(!valid)return fail(res,403,'Неверный текущий пароль.');const secret=await identity.passwordHash(d.newPassword);

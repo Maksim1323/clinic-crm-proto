@@ -15,6 +15,7 @@ test('Telegram, Gemini и ручное подтверждение: сервер�
   const authorized={Authorization:'Bearer '+admin}, jsonHeaders={...authorized,'Content-Type':'application/json'};
   assert.equal((await req('/health')).status,200);
   assert.equal((await req('/api/telegram/conversations')).status,401);
+  assert.equal((await req('/api/telegram/test-bot',{method:'POST',headers:jsonHeaders,body:JSON.stringify({botToken:'123456:'+'a'.repeat(35)})})).status,404,'тестовое подключение бота недоступно в обычном режиме');
   assert.equal((await req('/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,403);
   let x=await req('/api/setup-webhook',{method:'POST',headers:jsonHeaders,body:'{}'});assert.equal(x.status,200);assert.equal(calls[0].body.secret_token,secret);
   const u={update_id:10,message:{message_id:20,chat:{id:123,type:'private'},from:{first_name:'Тест'},text:'Добрый день'}};

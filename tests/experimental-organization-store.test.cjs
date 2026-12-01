@@ -575,3 +575,34 @@ test('simulated model handoff and provider failure notify once and continue wait
  await hook(ba,2,'Что дальше?');assert.deepEqual(await worker.runOnce('first'),{status:'sent'});const first=await chat(ua.token);assert.equal(first.mode,'waiting');assert.equal(first.messages.filter(m=>m.author==='system').length,1);assert.match(first.messages.at(-1).text,/время ответа мне неизвестно/);assert.equal(calls.length,3);
  assert.equal((await chat(ub.token)).messages.length,2);
 });
+
+test('test bot registration enforces manager sessions, clinic isolation and revocation under lock',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),identity=require('../src/workflow/identity'),{createServer}=require('../src/app'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});t.after(()=>pool.end());await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());const a={updates:[],conversations:{},sends:{},jobs:[]},b=structuredClone(a),secret=await identity.passwordHash('test-password'),ua=identity.bootstrap(a,{login:'first_manager',name:'Первый'},secret),ub=identity.bootstrap(b,{login:'second_manager',name:'Второй'},secret),admin=identity.create(a,{login:'test_admin',name:'Администратор',role:'administrator',secret},a.staffUsers[ua.user.id]),adminToken=identity.issue(a,a.staffUsers[admin.user.id]);await store.create('first','Первая',a);await store.create(other,'Вторая',b);
+ let notify,release,verifyCalls=0;const entered=new Promise(r=>{notify=r;}),gate=new Promise(r=>{release=r;});const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>{verifyCalls++;if(token.startsWith('222222:')){notify();await gate;}return {id:Number(token.split(':')[0]),is_bot:true};}});await bots.ready;t.after(()=>bots.close());t.after(()=>release());
+ const scoped={ready:store.ready,kind:'experimental-postgres',transact:fn=>store.transact('first',fn),close:async()=>{}},app=createServer({testStore:scoped,testOrganizations:store,testBots:bots,env:{AI_AUTO_REPLY:'false'}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const root='http://127.0.0.1:'+app.address().port,path='/api/telegram/test-bot';async function request(token,data){const r=await fetch(root+path,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:JSON.stringify(data)});return {status:r.status,data:await r.json()};}
+ const ta='123456:'+'a'.repeat(35),tb='654321:'+'b'.repeat(35),race='222222:'+'c'.repeat(35);
+ assert.equal((await request('',{botToken:ta})).status,401);assert.equal((await request(adminToken,{botToken:ta})).status,403);assert.equal(verifyCalls,0);
+ assert.equal((await request(ua.token,{botToken:ta,organizationId:other})).status,400);assert.equal(verifyCalls,0);
+ const ra=await request(ua.token,{botToken:ta}),rb=await request(ub.token,{botToken:tb});assert.equal(ra.status,200);assert.deepEqual(ra.data,{connected:true});assert.equal(rb.status,200);assert.deepEqual(rb.data,{connected:true});
+ assert.equal((await bots.credentials('first')).token,ta);assert.equal((await bots.credentials(other)).token,tb);assert.equal((await request(ub.token,{botToken:ta})).status,409);assert.equal((await bots.credentials(other)).token,tb);
+ await store.transact(other,s=>{s.sends['pending_test']={status:'pending',chatId:'42'};});assert.equal((await request(ub.token,{botToken:'999999:'+'d'.repeat(35)})).status,409);assert.equal((await bots.credentials(other)).token,tb);
+ const rows=(await pool.query('SELECT token_box::text t,secret_box::text s FROM crm_org_experiment.bots')).rows;assert(!JSON.stringify(rows).includes(ta));assert(!JSON.stringify(rows).includes(tb));
+ const old=await bots.credentials('first'),pending=request(ua.token,{botToken:race});await entered;
+ const logout=await fetch(root+'/api/auth/logout',{method:'POST',headers:{authorization:'Bearer '+ua.token}});assert.equal(logout.status,200);release();assert.equal((await pending).status,401);assert.deepEqual(await bots.credentials('first'),old);
+ const audit=await store.transact('first',s=>structuredClone(s.audit));assert.equal(audit.filter(x=>x.action==='experimental_bot_connected').length,1);assert(!JSON.stringify(audit).includes(ta));assert(!JSON.stringify(audit).includes(race));
+});
+
+test('test bot linking rolls back on audit failure and refuses a concurrent role downgrade',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),identity=require('../src/workflow/identity'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});t.after(()=>pool.end());await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());const state={updates:[],conversations:{},sends:{},jobs:[]},secret=await identity.passwordHash('test-password'),user=identity.bootstrap(state,{login:'test_manager',name:'Управляющий'},secret);await store.create('first','Первая',state);
+ let notify,release;const entered=new Promise(r=>{notify=r;}),gate=new Promise(r=>{release=r;});const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>{if(token.startsWith('222222:')){notify();await gate;}return {id:Number(token.split(':')[0]),is_bot:true};}});await bots.ready;t.after(()=>bots.close());t.after(()=>release());
+ const old='123456:'+'a'.repeat(35),next='654321:'+'b'.repeat(35);await bots.connectForToken(user.token,old);const before=await bots.credentials('first');
+ // Preflight updates an unchanged organization; fail only when audit is appended.
+ await pool.query("CREATE FUNCTION crm_org_experiment.fail_bot_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF jsonb_array_length(NEW.payload->'audit') > jsonb_array_length(OLD.payload->'audit') THEN RAISE EXCEPTION 'forced_bot_audit_failure'; END IF; RETURN NEW; END $$");await pool.query('CREATE TRIGGER fail_bot_audit BEFORE UPDATE ON crm_org_experiment.organizations FOR EACH ROW EXECUTE FUNCTION crm_org_experiment.fail_bot_audit()');
+ await assert.rejects(bots.connectForToken(user.token,next),/forced_bot_audit_failure/);await pool.query('DROP TRIGGER fail_bot_audit ON crm_org_experiment.organizations');assert.deepEqual(await bots.credentials('first'),before);
+ const pending=bots.connectForToken(user.token,'222222:'+'c'.repeat(35));await entered;await store.transact('first',s=>{s.staffUsers[user.user.id].role='administrator';});release();await assert.rejects(pending,/forbidden/);assert.deepEqual(await bots.credentials('first'),before);
+});
