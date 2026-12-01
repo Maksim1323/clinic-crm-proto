@@ -324,6 +324,14 @@ function createServer(options={}) {
         await tx((s,u)=>{if(u.role!=='manager')throw deny(403,'Только управляющий может настроить webhook.');identity.audit(s,u,'webhook_setup','integration','telegram');});
         const result=await telegram.setWebhook(baseUrl+'/api/telegram/webhook',hookSecret);return result.ok?json(res,200,{ok:true}):fail(res,502,'Telegram не подтвердил установку webhook.');
       }
+      if(testOrganizations&&testBots&&req.method==='GET'&&pathname==='/api/telegram/uncertain-sends'){
+        const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const items=Object.entries(s.sends).filter(([,x])=>x?.kind==='experimental_manual'&&(['pending','unknown'].includes(x.status))&&!x.reviewedAt).map(([requestId,x])=>({requestId,chatId:x.chatId,status:x.status,at:x.at})).slice(0,100);return response(200,{items});});return json(res,r.status,r.data);
+      }
+      const reviewSend=testOrganizations&&testBots&&pathname.match(/^\/api\/telegram\/uncertain-sends\/([a-zA-Z0-9_-]{16,100})\/review$/);
+      if(reviewSend&&req.method==='POST'){
+        const d=await body(req);if(d?.reviewed!==true)return fail(res,400,'Сначала проверьте отправку в Telegram.');
+        const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const item=s.sends[reviewSend[1]];if(!item||item.kind!=='experimental_manual'||item.status!=='unknown')return error(404,'Неизвестная отправка не найдена.');if(!item.reviewedAt){item.reviewedAt=new Date().toISOString();item.reviewedBy=u.id;identity.audit(s,u,'experimental_send_reviewed','conversation',item.chatId||'');}return response(200,{ok:true});});return json(res,r.status,r.data);
+      }
       if(req.method==='GET'&&pathname==='/api/telegram/conversations'){
         const result=await tx(state=>Object.values(state.conversations).map(c=>({id:c.id,name:c.name,mode:initial(c).mode,reason:c.handoff?.reason||'',latest:c.messages.at(-1)?.at||null,preview:c.messages.at(-1)?.text||''})).sort((a,b)=>String(b.latest).localeCompare(String(a.latest))));return json(res,200,{items:result});
       }
@@ -361,14 +369,14 @@ function createServer(options={}) {
             start=await testOrganizations.transactByTokenWithBot(token,creds,(state,u)=>{
               const c=state.conversations[id];if(!c)return error(404,'Чат не найден');if(state.sends[key])return error(409,'Этот запрос уже обрабатывался. Проверьте историю перед повторной отправкой.');if(state.jobs.some(j=>j.chatId===id&&j.stage==='sending'))return error(409,'ИИ уже отправляет ответ.');
               delete c.intake;delete c.awaitingContactReply;delete c.waitingPaused;c.modeVersion=(c.modeVersion||0)+1;state.jobs.filter(j=>j.chatId===id&&j.stage==='queued').forEach(j=>j.stage='done');c.mode='assigned';if(!c.handoff)c.handoff={reason:'Сотрудник отвечает вручную',summary:shortContext(c),at:new Date().toISOString()};
-              state.sends[key]={chatId:id,status:'pending',at:new Date().toISOString(),actorId:u.id,actorName:u.name,botRevision:creds.revision,botRoute:creds.route};identity.audit(state,u,'telegram_send_requested','conversation',id);return response(200,{ok:true});
+              state.sends[key]={chatId:id,status:'pending',at:new Date().toISOString(),actorId:u.id,actorName:u.name,botRevision:creds.revision,botRoute:creds.route,kind:'experimental_manual'};identity.audit(state,u,'telegram_send_requested','conversation',id);return response(200,{ok:true});
             });
           }catch(e){if(e.message==='unauthorized')return fail(res,401,'Сессия закончилась. Войдите снова.');if(e.message==='bot_changed')return fail(res,409,'Бот изменился. Повторите отправку.');throw e;}
           if(start.value.status!==200)return json(res,start.value.status,start.value.data);
           let sent;try{sent=await createTelegram(external,creds.token).send(id,text);}catch(_){sent=null;}
           // Finish by the server-resolved organization, not a client parameter;
           // preserve the outcome even if the employee logged out during sending.
-          const finish=await testOrganizations.transact(start.organizationId,state=>{const c=state.conversations[id],entry=state.sends[key];if(!c||!entry||entry.botRevision!==creds.revision||entry.botRoute!==creds.route)return error(502,'Результат отправки неизвестен. Проверьте Telegram перед повтором.');
+          const finish=await testOrganizations.transact(start.organizationId,state=>{const c=state.conversations[id],entry=state.sends[key];if(!c||!entry||entry.status!=='pending'||entry.botRevision!==creds.revision||entry.botRoute!==creds.route)return error(502,'Результат отправки неизвестен. Проверьте Telegram перед повтором.');
             if(!sent){entry.status='unknown';return error(502,'Результат отправки неизвестен. Проверьте Telegram перед повтором.');}if(!sent.ok){entry.status='failed';return error(502,'Telegram не подтвердил отправку.');}
             entry.status='sent';c.messages.push({id:String(sent.result?.message_id||key),direction:'out',author:'admin',staffId:entry.actorId,staffName:entry.actorName,text,at:new Date().toISOString()});return response(200,{ok:true});});return json(res,finish.status,finish.data);
         }

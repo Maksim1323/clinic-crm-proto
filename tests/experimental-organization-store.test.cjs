@@ -313,3 +313,35 @@ test('single experimental server sends through the correct clinic bot and fences
  const fail=await send(ta,'сбой','failure_request_1234');assert.equal(fail.status,502);assert.equal((await send(ta,'сбой','failure_request_1234')).status,409);assert.equal((await backend.transact('first',s=>s.sends.failure_request_1234.status)),'unknown');
  const viewA=await req('/api/telegram/conversations/42',{token:ta}),viewB=await req('/api/telegram/conversations/42',{token:ub.token});assert(viewA.data.messages.some(m=>m.text==='после замены'));assert(!viewA.data.messages.some(m=>m.text==='ответ второй'));assert(viewB.data.messages.some(m=>m.text==='ответ второй'));assert(!viewB.data.messages.some(m=>m.text==='после замены'));assert(!JSON.stringify(viewA.data).includes(newToken));
 });
+
+test('offline recovery preserves uncertain sends per clinic until manager review',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),identity=require('../src/workflow/identity'),{createServer}=require('../src/app'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const backend=openExperimentalStore(url);await backend.ready;t.after(async()=>{await backend.close();await pool.end();});const secret=await identity.passwordHash('test-password');const state=()=>({updates:[],conversations:{'42':{id:'42',name:'Тест',messages:[{id:'1',direction:'in',text:'synthetic'}]}},sends:{},jobs:[]});const a=state(),b=state();
+ const ua=identity.bootstrap(a,{login:'first_manager',name:'Первый'},secret),ub=identity.bootstrap(b,{login:'second_manager',name:'Второй'},secret),admin=identity.create(a,{login:'first_admin',name:'Администратор',role:'administrator',secret},a.staffUsers[ua.user.id]),adminToken=identity.issue(a,a.staffUsers[admin.user.id]);
+ await backend.create('first','Первая',a);await backend.create(other,'Вторая',b);
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async t=>({id:Number(t.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());await bots.connect('first','123456:'+'a'.repeat(35));await bots.connect(other,'654321:'+'b'.repeat(35));
+ const keyA='pending_first_123456',keyB='pending_second_12345';
+ await backend.transact('first',s=>{s.sends[keyA]={chatId:'42',status:'pending',kind:'experimental_manual',at:'2030-01-01',actorId:ua.user.id};s.sends.keep={status:'sent'};});
+ await backend.transact(other,s=>{s.sends[keyB]={chatId:'42',status:'pending',kind:'experimental_manual',at:'2030-01-01',actorId:ub.user.id};s.sends.legacy={status:'pending'};});
+ await assert.rejects(backend.recoverAfterTestShutdown(''),/test_shutdown_confirmation_required/);
+ // Force failure on the second clinic: first-clinic recovery must roll back too.
+ await pool.query(`CREATE FUNCTION crm_org_experiment.fail_recovery() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id='${other}' THEN RAISE EXCEPTION 'recovery_test_failure'; END IF; RETURN NEW; END $$`);
+ await pool.query('CREATE TRIGGER fail_recovery BEFORE UPDATE ON crm_org_experiment.organizations FOR EACH ROW EXECUTE FUNCTION crm_org_experiment.fail_recovery()');
+ await assert.rejects(backend.recoverAfterTestShutdown('ALL_TEST_INSTANCES_STOPPED'),/recovery_test_failure/);assert.equal(await backend.transact('first',s=>s.sends[keyA].status),'pending');
+ await pool.query('DROP TRIGGER fail_recovery ON crm_org_experiment.organizations');
+ assert.deepEqual(await backend.recoverAfterTestShutdown('ALL_TEST_INSTANCES_STOPPED'),{recovered:2});assert.deepEqual(await backend.recoverAfterTestShutdown('ALL_TEST_INSTANCES_STOPPED'),{recovered:0});
+ const after=await backend.transact(other,s=>structuredClone(s));assert.equal(after.sends[keyB].status,'unknown');assert.equal(after.sends.legacy.status,'pending');assert.equal(after.conversations['42'].messages.length,1);
+ await assert.rejects(bots.connect('first','123456:'+'c'.repeat(35)),/bot_send_pending/);
+ const scoped={ready:backend.ready,kind:'experimental-postgres',transact:fn=>backend.transact('first',fn),close:async()=>{}};let sends=0;
+ const app=createServer({testStore:scoped,testOrganizations:backend,testBots:bots,env:{AI_AUTO_REPLY:'false'},fetch:async()=>{sends++;throw Error('unexpected');}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const base='http://127.0.0.1:'+app.address().port;async function req(path,{method='GET',token,data}={}){const r=await fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};}
+ const list='/api/telegram/uncertain-sends',review=(token,key,reviewed)=>req(list+'/'+key+'/review',{method:'POST',token,data:{reviewed}});
+ assert.deepEqual((await req(list,{token:ua.token})).data.items.map(x=>x.requestId),[keyA]);assert.deepEqual((await req(list,{token:ub.token})).data.items.map(x=>x.requestId),[keyB]);assert.equal((await req(list,{token:adminToken})).status,403);
+ assert.equal((await review(ub.token,keyA,true)).status,404);assert.equal((await review(adminToken,keyA,true)).status,403);assert.equal((await review(ua.token,keyA,false)).status,400);
+ assert.equal((await review(ua.token,keyA,true)).status,200);assert.equal((await review(ua.token,keyA,true)).status,200);
+ assert.equal(await backend.transact('first',s=>s.sends[keyA].status),'unknown');assert.equal((await req(list,{token:ua.token})).data.items.length,0);
+ const duplicate=await req('/api/telegram/conversations/42/send',{method:'POST',token:ua.token,data:{text:'не повторять',requestId:keyA}});assert.equal(duplicate.status,409);assert.equal(sends,0);
+ await bots.connect('first','123456:'+'c'.repeat(35));await assert.rejects(bots.connect(other,'654321:'+'d'.repeat(35)),/bot_send_pending/);
+ const audit=(await req('/api/manage/audit',{token:ua.token})).data.items;assert(audit.some(x=>x.action==='experimental_send_recovery'));assert(audit.some(x=>x.action==='experimental_send_reviewed'));
+});

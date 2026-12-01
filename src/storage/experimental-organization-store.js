@@ -136,6 +136,25 @@ function openExperimentalStore(databaseUrl){
   try{await create(id,data.organizationName,state);}catch(e){if(e.code==='23505')return {status:409,error:'Такой логин уже занят.'};throw e;}
   return {status:200,user:made.user,token:made.token};
  }
+ // OFFLINE TEST RECOVERY ONLY: the caller must have stopped every application
+ // instance first. This function cannot prove that a remote sender is stopped.
+ // Never retry an uncertain send; preserve it for explicit human review.
+ async function recoverAfterTestShutdown(confirmation){
+  await ready;if(confirmation!=='ALL_TEST_INSTANCES_STOPPED')throw Error('test_shutdown_confirmation_required');
+  const c=await pool.connect();try{
+   await c.query('BEGIN');const rows=await c.query('SELECT id,payload FROM crm_org_experiment.organizations ORDER BY id FOR UPDATE');let recovered=0;
+   for(const row of rows.rows){
+    const state=row.payload;preview(state);
+    const precise=await c.query('SELECT payload=$2::jsonb AS same FROM crm_org_experiment.organizations WHERE id=$1',[row.id,JSON.stringify(state)]);if(!precise.rows[0]?.same)throw Error('roundtrip_mismatch');
+    let changed=false;
+    for(const entry of Object.values(state.sends))if(entry?.status==='pending'&&entry.kind==='experimental_manual'){
+     entry.status='unknown';entry.recoveredAt=new Date().toISOString();identity.audit(state,{id:'system',name:'Система'},'experimental_send_recovery','conversation',entry.chatId||'');recovered++;changed=true;
+    }
+    if(changed){const saved=await c.query('UPDATE crm_org_experiment.organizations SET payload=$2::jsonb,revision=revision+1 WHERE id=$1 RETURNING payload',[row.id,JSON.stringify(state)]);if(!isDeepStrictEqual(saved.rows[0].payload,state))throw Error('roundtrip_mismatch');await syncIndexes(c,row.id,state);}
+   }
+   await c.query('COMMIT');return {recovered};
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+ }
  // Test-only cutover experiment: lock legacy writers before reading the source,
  // then commit the new copy and a write fence in one transaction. This is not a
  // deployable migration; operational backup and rollback remain separate work.
@@ -172,6 +191,6 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,login,register,migrateLegacy,close:()=>pool.end()};
+ return {ready,create,transact,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,login,register,recoverAfterTestShutdown,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};
