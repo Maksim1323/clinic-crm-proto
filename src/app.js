@@ -34,7 +34,11 @@ function createServer(options={}) {
   // Non-scoped integrations stay disabled in this mode until separately migrated.
   const testOrganizations=options.testOrganizations||null,testBots=options.testBots||null;
   if(testOrganizations&&!options.testStore||testBots&&!testOrganizations)throw Error('experimental_store_required');
-  if(testOrganizations&&autoEnabled)throw Error('experimental_ai_queue_disabled');
+  // Explicit internal test injection only; no environment or HTTP switch can
+  // activate tenant auto-reply. Never accept a real global Telegram token here.
+  const testSimulatedAuto=options.testSimulatedAutoReply===true;
+  if(testSimulatedAuto&&(!testOrganizations||!testBots||!autoEnabled||tg))throw Error('invalid_test_ai_simulation');
+  if(testOrganizations&&autoEnabled&&!testSimulatedAuto)throw Error('experimental_ai_queue_disabled');
   const aiFetch=config.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
   const ai=createAI(config,aiFetch===callFetch?external:createExternalClient(aiFetch),aiFetch);
   const LEASE_MS=180000;
@@ -137,7 +141,7 @@ function createServer(options={}) {
             c.name=[m.from?.first_name,m.from?.last_name].filter(x=>typeof x==='string').join(' ').slice(0,100)||('Telegram · '+id);
             const text=typeof m.text==='string'?m.text.slice(0,4096):'[Вложение: откройте Telegram для просмотра]';
             initial(c);const incoming={id:String(m.message_id||u.update_id),direction:'in',text,at:new Date().toISOString()};c.messages.push(incoming);
-            if(autoEnabled&&tg&&c.mode!=='assigned'&&!c.waitingPaused&&typeof m.text==='string'){
+            if(autoEnabled&&(tg||testSimulatedAuto)&&c.mode!=='assigned'&&!c.waitingPaused&&typeof m.text==='string'){
               const pending=c.awaitingContactReply,extracted=extractPatientInfo(text,pending&&typeof pending==='object'?pending:false);applyPatientInfo(c,extracted,incoming);
               if(pending&&typeof pending==='object'){if(extracted.name)pending.name=false;if(extracted.phone)pending.phone=false;pending.left=(pending.left||1)-1;if(pending.left<=0||(!pending.name&&!pending.phone))delete c.awaitingContactReply;}else delete c.awaitingContactReply;
             }
@@ -145,7 +149,7 @@ function createServer(options={}) {
             const reason=typeof m.text==='string'?(emergency(text)?'Срочное сообщение — возможна угроза жизни':trigger(text)|| (custom?'Дополнительное условие клиники':null)):'Вложение не обрабатывается — проверьте Telegram';
             if(c.mode==='waiting'&&c.handoff)c.handoff.summary=((c.handoff.initialContext?'Начальный запрос: '+c.handoff.initialContext+' | ':'')+shortContext(c)).slice(0,1200);
             if(c.mode==='waiting'&&reason){waitingIssue(c,reason);if(custom)autoAssign(state,c,custom.assigneeUserId);}
-            if(c.mode==='waiting'&&autoEnabled&&tg&&!c.waitingPaused){
+            if(c.mode==='waiting'&&autoEnabled&&(tg||testSimulatedAuto)&&!c.waitingPaused){
               state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind==='waiting_reply'&&!j.urgent).forEach(j=>j.stage='done');
               state.jobs.push({id:'job_'+u.update_id,updateId:u.update_id,chatId:id,kind:'waiting_reply',reply:typeof m.text!=='string'?'Вложение передано сотруднику. Я не могу его просмотреть; откройте Telegram для проверки.':safetyReply(text,reason),urgent:emergency(text),settingsVersion:settings.version,stage:'queued'});
             }

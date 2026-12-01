@@ -474,3 +474,32 @@ test('simulated AI worker stops on provider errors, bot changes, staff takeover 
  const after=await store.transact('first',s=>structuredClone(s));assert.equal(after.conversations['42'].waitingPaused,true);assert.equal(after.conversations['42'].messages.length,1);assert.equal(Object.values(after.sends).at(-1).status,'unknown');await assert.rejects(bots.connect('first','123456:'+'c'.repeat(35)),/bot_send_pending/);
  assert.deepEqual(await worker.runOnce('first'),{status:'idle'});assert.equal(sent,1);
 });
+
+test('test-only webhook creates per-clinic AI jobs consumed by a simulated worker',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),identity=require('../src/workflow/identity'),{createServer}=require('../src/app'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry'),{openExperimentalTenantAiSimulation}=require('../src/workflow/experimental-tenant-ai-simulation');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());const state=()=>({updates:[],conversations:{},sends:{},jobs:[]}),a=state(),b=state(),secret=await identity.passwordHash('test-password');
+ const ua=identity.bootstrap(a,{login:'first_manager',name:'Первый'},secret),ub=identity.bootstrap(b,{login:'second_manager',name:'Второй'},secret);await store.create('first','Первая',a);await store.create(other,'Вторая',b);
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>({id:Number(token.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());const tokenA='123456:'+'a'.repeat(35),tokenB='654321:'+'b'.repeat(35),botA=await bots.connect('first',tokenA),botB=await bots.connect(other,tokenB);
+ const scoped={ready:store.ready,kind:'experimental-postgres',transact:fn=>store.transact('first',fn),close:async()=>{}};
+ assert.throws(()=>createServer({testStore:scoped,testOrganizations:store,testBots:bots,env:{AI_AUTO_REPLY:'true'}}),/experimental_ai_queue_disabled/);
+ assert.throws(()=>createServer({testStore:scoped,testOrganizations:store,testBots:bots,testSimulatedAutoReply:true,env:{AI_AUTO_REPLY:'true',TELEGRAM_BOT_TOKEN:'not-a-real-token'}}),/invalid_test_ai_simulation/);
+ const app=createServer({testStore:scoped,testOrganizations:store,testBots:bots,testSimulatedAutoReply:true,env:{AI_AUTO_REPLY:'true'}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const root='http://127.0.0.1:'+app.address().port,update=(id,text)=>({update_id:id,message:{message_id:id,chat:{id:42,type:'private'},from:{first_name:'Тест'},text}});
+ async function hook(bot,id,text,secret=bot.secret){const r=await fetch(root+'/api/telegram/webhook/'+bot.route,{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify(update(id,text))});return r.status;}
+ async function chat(token){const r=await fetch(root+'/api/telegram/conversations/42',{headers:{authorization:'Bearer '+token}});assert.equal(r.status,200);return r.json();}
+ assert.equal(await hook(botA,10,'вопрос первой',botB.secret),403);assert.equal(await hook(botA,10,'вопрос первой'),200);assert.equal(await hook(botB,10,'вопрос второй'),200);
+ const ai=[],sends=[],worker=openExperimentalTenantAiSimulation({store,bots,simulateAI:async history=>{ai.push(history);return {action:'reply',reply:history.includes('первой')?'Ответ первой':'Ответ второй'};},simulateTelegram:async data=>{sends.push(data);return {status:'sent',messageId:100};}});
+ assert.deepEqual(await Promise.all([worker.runOnce('first'),worker.runOnce(other)]),[{status:'sent'},{status:'sent'}]);assert.deepEqual(ai.sort(),['Собеседник: вопрос второй','Собеседник: вопрос первой'].sort());
+ assert.deepEqual(sends.sort((x,y)=>x.token.localeCompare(y.token)),[{token:tokenA,chatId:'42',text:'Ответ первой'},{token:tokenB,chatId:'42',text:'Ответ второй'}]);
+ assert.deepEqual((await chat(ua.token)).messages.map(x=>x.text),['вопрос первой','Ответ первой']);assert.deepEqual((await chat(ub.token)).messages.map(x=>x.text),['вопрос второй','Ответ второй']);
+ assert.equal(await hook(botA,10,'повтор'),200);assert.deepEqual(await worker.runOnce('first'),{status:'idle'});assert.equal(sends.length,2);
+ // Intake is queued by the actual webhook and uses the deterministic question.
+ assert.equal(await hook(botA,11,'Хочу записаться'),200);assert.deepEqual(await worker.runOnce('first'),{status:'sent'});assert.match((await chat(ua.token)).messages.at(-1).text,/приём|услуг/i);assert.equal(ai.length,2);
+ // Explicit patient-provided name is scoped to this clinic, even with same chat id.
+ assert.equal(await hook(botB,11,'Меня зовут Анна'),200);await worker.runOnce(other);assert.equal((await chat(ub.token)).patient.name,'Анна');assert.notEqual((await chat(ua.token)).patient?.name,'Анна');
+ // Mandatory handoff must never be fed to the model as an ordinary AI job.
+ const previousCalls=ai.length;assert.equal(await hook(botA,12,'Болит зуб'),200);assert.equal((await chat(ua.token)).mode,'waiting');assert.deepEqual(await worker.runOnce('first'),{status:'idle'});assert.equal(ai.length,previousCalls);
+ // Employee takeover after receiving a webhook cancels the still-queued reply.
+ assert.equal(await hook(botB,12,'Ещё вопрос'),200);const take=await fetch(root+'/api/telegram/conversations/42/take',{method:'POST',headers:{authorization:'Bearer '+ub.token,'content-type':'application/json'},body:'{}'});assert.equal(take.status,200);assert.deepEqual(await worker.runOnce(other),{status:'idle'});assert.equal((await chat(ub.token)).mode,'assigned');
+});
