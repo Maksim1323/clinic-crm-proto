@@ -376,12 +376,38 @@ test('experimental AI job reservations isolate clinics and reject stale ownershi
  assert.equal(ta.history,'Собеседник: только первая');assert.equal(tb.history,'Собеседник: только вторая');assert.equal(ta.clinic.facts.name,'Клиника А');assert.equal(tb.clinic.facts.name,'Клиника Б');
  assert.equal(await queue.isCurrent(ta),true);assert.equal(await queue.isCurrent(tb),true);assert.equal(await queue.isCurrent({...ta,organizationId:other,botRevision:b.revision,botRoute:b.route}),false);
  assert.equal(await queue.isCurrent({...ta,owner:'not-owner'}),false);
- await store.transact(other,s=>{s.jobs[0].leaseUntil=1;});assert.equal(await queue.isCurrent(tb),false);assert.equal(await queue.claim(other,b),null);
- await store.transact(other,s=>{s.jobs[0].leaseUntil=Date.now()+60000;s.conversations['42'].mode='assigned';s.conversations['42'].modeVersion++;});assert.equal(await queue.isCurrent(tb),false);
- await store.transact('first',s=>{s.aiSettingsVersions.push({...s.aiSettingsVersions[0],version:2});});assert.equal(await queue.isCurrent(ta),false);
+ await store.transact(other,s=>{s.jobs[0].leaseUntil=1;});assert.equal(await queue.isCurrent(tb),false);assert.equal(await queue.reserve(tb,'ответ'),null);assert.equal(await queue.claim(other,b),null);
+ await store.transact(other,s=>{s.jobs[0].leaseUntil=Date.now()+60000;s.conversations['42'].mode='assigned';s.conversations['42'].modeVersion++;});assert.equal(await queue.isCurrent(tb),false);assert.equal(await queue.reserve(tb,'ответ'),null);
+ await store.transact('first',s=>{s.aiSettingsVersions.push({...s.aiSettingsVersions[0],version:2});});assert.equal(await queue.isCurrent(ta),false);assert.equal(await queue.reserve(ta,'ответ'),null);
  // Reconnection during generation is permitted, but the old reservation is invalid.
- await bots.connect('first','123456:'+'c'.repeat(35));await assert.rejects(queue.claim('first',a),/bot_changed/);assert.equal(await queue.isCurrent(ta),false);
+ await bots.connect('first','123456:'+'c'.repeat(35));await assert.rejects(queue.claim('first',a),/bot_changed/);assert.equal(await queue.isCurrent(ta),false);assert.equal(await queue.reserve(ta,'ответ'),null);
  // Expired reservations are not silently stolen or executed a second time.
  await store.transact('first',s=>{s.jobs[0].leaseUntil=1;});assert.equal(await queue.claim('first',await bots.credentials('first')),null);
  assert.deepEqual(await store.transact(other,s=>s.conversations['42'].messages.map(m=>m.text)),['только вторая']);
+});
+
+test('experimental AI send reservation is atomic, clinic scoped and fenced against changes',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry'),{openExperimentalTenantAiClaim}=require('../src/workflow/experimental-tenant-ai-claim');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});t.after(()=>pool.end());await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());
+ const state=text=>({updates:[],conversations:{'42':{id:'42',mode:'ai',modeVersion:1,messages:[{id:'1',direction:'in',text}]}},sends:{},jobs:[{id:'job_10',updateId:10,chatId:'42',settingsVersion:0,stage:'queued'}]});
+ await store.create('first','Первая',state('первое сообщение'));await store.create(other,'Вторая',state('второе сообщение'));
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>({id:Number(token.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());await bots.connect('first','123456:'+'a'.repeat(35));await bots.connect(other,'654321:'+'b'.repeat(35));
+ const a=await bots.credentials('first'),b=await bots.credentials(other),queue=openExperimentalTenantAiClaim(store),ta=await queue.claim('first',a),tb=await queue.claim(other,b);
+ assert.equal(await queue.reserve({...ta,organizationId:other,botRevision:b.revision,botRoute:b.route},'чужой ответ'),null);
+ assert.equal(await queue.reserve(ta,'Стоимость составит 1000 рублей'),null);
+ await store.transact(other,s=>{s.conversations['42'].messages.push({id:'2',direction:'in',text:'новое сообщение'});});assert.equal(await queue.isCurrent(tb),false);assert.equal(await queue.reserve(tb,'старый ответ'),null);
+ await store.transact(other,s=>{s.conversations['42'].messages.pop();s.jobs.push({id:'job_11',chatId:'42',stage:'queued'});});assert.equal(await queue.reserve(tb,'старый ответ'),null);
+ await store.transact(other,s=>{s.jobs.pop();});
+ // A database failure rolls back both the stage and the pending record.
+ await pool.query("CREATE FUNCTION crm_org_experiment.fail_reserve() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id='first' THEN RAISE EXCEPTION 'forced_reserve_failure'; END IF; RETURN NEW; END $$");
+ await pool.query('CREATE TRIGGER fail_reserve BEFORE UPDATE ON crm_org_experiment.organizations FOR EACH ROW EXECUTE FUNCTION crm_org_experiment.fail_reserve()');
+ await assert.rejects(queue.reserve(ta,'Здравствуйте'),/forced_reserve_failure/);await pool.query('DROP TRIGGER fail_reserve ON crm_org_experiment.organizations');
+ assert.deepEqual(await store.transact('first',s=>({stage:s.jobs[0].stage,sends:s.sends})),{stage:'generating',sends:{}});
+ const race=await Promise.all([queue.reserve(ta,'Ответ первой'),queue.reserve(ta,'Ответ первой')]);assert.equal(race.filter(Boolean).length,1);
+ const rb=await queue.reserve(tb,'Ответ второй');assert.equal(rb.key,'auto_10');assert.equal(race.find(Boolean).key,'auto_10');
+ const sa=await store.transact('first',s=>structuredClone(s)),sb=await store.transact(other,s=>structuredClone(s));
+ assert.equal(sa.sends.auto_10.status,'pending');assert.equal(sb.sends.auto_10.status,'pending');assert.equal(sa.sends.auto_10.botRoute,a.route);assert.equal(sb.sends.auto_10.botRoute,b.route);assert.equal(sa.jobs[0].stage,'sending');assert.equal(sb.jobs[0].stage,'sending');
+ await assert.rejects(bots.connect('first','123456:'+'c'.repeat(35)),/bot_send_pending/);await assert.rejects(bots.connect(other,'654321:'+'d'.repeat(35)),/bot_send_pending/);
+ assert.equal(await queue.reserve(ta,'повтор'),null);assert.equal(sa.conversations['42'].messages.length,1);assert.equal(sb.conversations['42'].messages.length,1);
 });

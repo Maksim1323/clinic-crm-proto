@@ -1,35 +1,55 @@
 'use strict';
-// LOCAL TEST ONLY. This is a reservation experiment, not an AI worker. It does
-// not call a provider, send messages, schedule work, or recover expired jobs.
+// LOCAL TEST ONLY. Reservation primitives, not an AI worker. They do not call
+// providers, send messages, schedule work, or recover expired jobs.
 const crypto=require('node:crypto');
-const {context}=require('./triage');
+const {context,riskyOutput}=require('./triage');
 const settings=require('./ai-settings');
 const LEASE_MS=180000;
+const historyHash=c=>crypto.createHash('sha256').update(context(c)).digest('hex');
 function openExperimentalTenantAiClaim(store){
  if(!store||typeof store.transactWithBot!=='function')throw Error('experimental_store_required');
+ function current(s,task){
+  const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner),c=s.conversations[task.chatId];
+  if(!j||j.stage!=='generating'||j.leaseUntil<=Date.now()||j.botRevision!==task.botRevision||j.botRoute!==task.botRoute||j.chatId!==task.chatId||!c||!Array.isArray(c.messages))return false;
+  if(c.mode!==j.claimMode||(c.modeVersion||0)!==j.claimModeVersion||c.waitingPaused||settings.current(s).version!==j.claimSettingsVersion||historyHash(c)!==j.claimHistoryHash)return false;
+  if(s.jobs.some(x=>x!==j&&x.chatId===j.chatId&&x.stage==='queued'&&x.kind!=='notice'))return false;
+  return true;
+ }
  async function claim(org,bot){
   return store.transactWithBot(org,bot,s=>{
    // Never steal an expired reservation automatically; recovery must be offline.
    if(s.jobs.some(j=>j.stage==='generating'||j.stage==='sending'))return null;
    const job=s.jobs.find(j=>j.stage==='queued'&&j.kind!=='notice');if(!job)return null;
-   const c=s.conversations[job.chatId],current=settings.current(s);
-   if(!c||!Array.isArray(c.messages)||!['ai','waiting'].includes(c.mode)||c.waitingPaused||current.version!==(job.settingsVersion??0))return null;
+   const c=s.conversations[job.chatId],active=settings.current(s);
+   if(!c||!Array.isArray(c.messages)||!['ai','waiting'].includes(c.mode)||c.waitingPaused||active.version!==(job.settingsVersion??0))return null;
    if((job.kind==='waiting_reply')!==(c.mode==='waiting'))return null;
    const owner=crypto.randomUUID(),now=Date.now();
    job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='generating';job.botRevision=bot.revision;job.botRoute=bot.route;
-   return {organizationId:org,jobId:job.id,owner,chatId:job.chatId,botRevision:bot.revision,botRoute:bot.route,mode:c.mode,modeVersion:c.modeVersion||0,settingsVersion:current.version,history:context(c),clinic:structuredClone(current.config),kind:job.kind||'',reply:job.reply||''};
+   job.claimMode=c.mode;job.claimModeVersion=c.modeVersion||0;job.claimSettingsVersion=active.version;job.claimHistoryHash=historyHash(c);
+   return {organizationId:org,jobId:job.id,owner,chatId:job.chatId,botRevision:bot.revision,botRoute:bot.route,mode:c.mode,modeVersion:c.modeVersion||0,settingsVersion:active.version,history:context(c),clinic:structuredClone(active.config),kind:job.kind||'',reply:job.reply||''};
   });
  }
- // Intended for experimentation only. A positive result is not permission to
- // send: state can change immediately afterwards. Send reservation must itself
- // be atomic, under both organization and bot locks, before any network call.
+ // A positive snapshot is not permission to send: reserve() must perform the
+ // validation again in the same transaction as recording pending delivery.
  async function isCurrent(task){
   if(!task||typeof task.organizationId!=='string'||typeof task.owner!=='string')return false;
-  try{return await store.transactWithBot(task.organizationId,{revision:task.botRevision,route:task.botRoute},s=>{
-   const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner),c=s.conversations[task.chatId];
-   return !!(j&&j.stage==='generating'&&j.leaseUntil>Date.now()&&j.botRevision===task.botRevision&&j.botRoute===task.botRoute&&j.chatId===task.chatId&&c&&c.mode===task.mode&&(c.modeVersion||0)===task.modeVersion&&!c.waitingPaused&&settings.current(s).version===task.settingsVersion);
-  });}catch(e){if(e.message==='bot_changed'||e.message==='organization_not_found'||e.message==='invalid_bot')return false;throw e;}
+  try{return await store.transactWithBot(task.organizationId,{revision:task.botRevision,route:task.botRoute},s=>current(s,task));}
+  catch(e){if(e.message==='bot_changed'||e.message==='organization_not_found'||e.message==='invalid_bot')return false;throw e;}
  }
- return {claim,isCurrent};
+ async function reserve(task,text){
+  if(!task||typeof task.organizationId!=='string'||typeof task.owner!=='string'||typeof text!=='string'||!text.trim()||text.length>3500||riskyOutput(text))return null;
+  try{return await store.transactWithBot(task.organizationId,{revision:task.botRevision,route:task.botRoute},s=>{
+   if(!current(s,task))return null;
+   const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner);
+   if(!Number.isSafeInteger(j.updateId)||j.updateId<0)return null;
+   const key='auto_'+j.updateId;if(Object.hasOwn(s.sends,key))return null;
+   // A pending send blocks reconnect. No actual network transmission happens
+   // in this experiment; an uncertain result must never be retried blindly.
+   j.stage='sending';j.leaseUntil=Date.now()+LEASE_MS;
+   s.sends[key]={chatId:j.chatId,status:'pending',at:new Date().toISOString(),kind:'experimental_auto',jobId:j.id,owner:j.owner,botRevision:j.botRevision,botRoute:j.botRoute};
+   return {organizationId:task.organizationId,chatId:j.chatId,jobId:j.id,key,botRevision:j.botRevision,botRoute:j.botRoute,text:text.trim()};
+  });}catch(e){if(e.message==='bot_changed'||e.message==='organization_not_found'||e.message==='invalid_bot')return null;throw e;}
+ }
+ return {claim,isCurrent,reserve};
 }
 module.exports={openExperimentalTenantAiClaim};
