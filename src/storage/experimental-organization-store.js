@@ -95,6 +95,15 @@ function openExperimentalStore(databaseUrl){
   const {organization_id:id,user_id:uid}=r.rows[0];
   return transact(id,s=>{const u=identity.resolve(s,token);if(!u||u.id!==uid)throw Error('unauthorized');return id;});
  }
+ // Worker-only operation: caller chooses an internally resolved organization;
+ // verify the bot revision while holding the same locks used by reconnect.
+ async function transactWithBot(id,expected,fn){
+  if(!ID.test(id)||!expected||!Number.isSafeInteger(expected.revision)||typeof expected.route!=='string'||!/^[a-zA-Z0-9_-]{32}$/.test(expected.route)||typeof fn!=='function')throw Error('invalid_bot');
+  return transactInternal(id,fn,async c=>{
+   const bot=await c.query('SELECT 1 FROM crm_org_experiment.bots WHERE organization_id=$1 AND revision=$2 AND route_id=$3 FOR UPDATE',[id,expected.revision,expected.route]);
+   if(bot.rowCount!==1)throw Error('bot_changed');
+  });
+ }
  async function transactByTokenWithBot(token,expected,fn){
   await ready;if(typeof token!=='string'||!/^[a-zA-Z0-9_-]{43}$/.test(token)||!expected||!Number.isSafeInteger(expected.revision)||typeof expected.route!=='string'||typeof fn!=='function')throw Error('unauthorized');
   const r=await pool.query('SELECT organization_id,user_id FROM crm_org_experiment.sessions WHERE token_hash=$1',[identity.hash(token)]);if(r.rowCount!==1)throw Error('unauthorized');
@@ -191,6 +200,6 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,login,register,recoverAfterTestShutdown,migrateLegacy,close:()=>pool.end()};
+ return {ready,create,transact,transactWithBot,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,login,register,recoverAfterTestShutdown,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};

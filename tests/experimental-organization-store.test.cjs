@@ -362,3 +362,26 @@ test('registration UI appears only on experimental server and creates an isolate
  w.tgLogout();await new Promise(r=>setTimeout(r,30));d.getElementById('crm-register-toggle').click();d.getElementById('crm-register-clinic').value='Повтор';d.getElementById('crm-login-name').value='Управляющий';d.getElementById('crm-login-username').value='newmanager';d.getElementById('crm-login-password').value='new-test-password';await w.tgLogin();assert.match(d.getElementById('crm-login-error').textContent,/логин уже занят/i);assert.equal(d.getElementById('crm-login-password').value,'');assert.equal(d.getElementById('tg-login-title').textContent,'Регистрация клиники');
  await new Promise(r=>setTimeout(r,100));assert.deepEqual(errors,[]);
 });
+
+test('experimental AI job reservations isolate clinics and reject stale ownership and bot revisions',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry'),{openExperimentalTenantAiClaim}=require('../src/workflow/experimental-tenant-ai-claim');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());
+ const state=(text,name)=>({updates:[],conversations:{'42':{id:'42',mode:'ai',modeVersion:1,messages:[{id:'1',direction:'in',text}]}},sends:{},jobs:[{id:'job_10',updateId:10,chatId:'42',settingsVersion:1,stage:'queued'}],aiSettingsVersions:[{version:1,config:{style:'friendly',wording:'standard',facts:{name,address:'',phone:'',hours:''},factsConfirmed:true,defaultAssignee:'',rules:[]}}]});
+ await store.create('first','Первая',state('только первая','Клиника А'));await store.create(other,'Вторая',state('только вторая','Клиника Б'));
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>({id:Number(token.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());await bots.connect('first','123456:'+'a'.repeat(35));await bots.connect(other,'654321:'+'b'.repeat(35));
+ const a=await bots.credentials('first'),b=await bots.credentials(other),queue=openExperimentalTenantAiClaim(store);
+ // Two workers race for the same job: exactly one can acquire it.
+ const claims=await Promise.all([queue.claim('first',a),queue.claim('first',a)]);assert.equal(claims.filter(Boolean).length,1);const ta=claims.find(Boolean),tb=await queue.claim(other,b);
+ assert.equal(ta.history,'Собеседник: только первая');assert.equal(tb.history,'Собеседник: только вторая');assert.equal(ta.clinic.facts.name,'Клиника А');assert.equal(tb.clinic.facts.name,'Клиника Б');
+ assert.equal(await queue.isCurrent(ta),true);assert.equal(await queue.isCurrent(tb),true);assert.equal(await queue.isCurrent({...ta,organizationId:other,botRevision:b.revision,botRoute:b.route}),false);
+ assert.equal(await queue.isCurrent({...ta,owner:'not-owner'}),false);
+ await store.transact(other,s=>{s.jobs[0].leaseUntil=1;});assert.equal(await queue.isCurrent(tb),false);assert.equal(await queue.claim(other,b),null);
+ await store.transact(other,s=>{s.jobs[0].leaseUntil=Date.now()+60000;s.conversations['42'].mode='assigned';s.conversations['42'].modeVersion++;});assert.equal(await queue.isCurrent(tb),false);
+ await store.transact('first',s=>{s.aiSettingsVersions.push({...s.aiSettingsVersions[0],version:2});});assert.equal(await queue.isCurrent(ta),false);
+ // Reconnection during generation is permitted, but the old reservation is invalid.
+ await bots.connect('first','123456:'+'c'.repeat(35));await assert.rejects(queue.claim('first',a),/bot_changed/);assert.equal(await queue.isCurrent(ta),false);
+ // Expired reservations are not silently stolen or executed a second time.
+ await store.transact('first',s=>{s.jobs[0].leaseUntil=1;});assert.equal(await queue.claim('first',await bots.credentials('first')),null);
+ assert.deepEqual(await store.transact(other,s=>s.conversations['42'].messages.map(m=>m.text)),['только вторая']);
+});
