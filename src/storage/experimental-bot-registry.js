@@ -27,7 +27,10 @@ function openExperimentalBots({databaseUrl,key,verify}){
   let info;try{info=await verify(token);}catch(_){throw Error('bot_verification_failed');}
   if(!info||info.is_bot!==true||String(info.id)!==match[1])throw Error('bot_verification_failed');
   const c=await pool.connect();try{
-   await c.query('BEGIN');const org=await c.query('SELECT 1 FROM crm_org_experiment.organizations WHERE id=$1 FOR UPDATE',[orgId]);if(org.rowCount!==1)throw Error('organization_not_found');
+   await c.query('BEGIN');const org=await c.query('SELECT payload FROM crm_org_experiment.organizations WHERE id=$1 FOR UPDATE',[orgId]);if(org.rowCount!==1)throw Error('organization_not_found');
+   // Never change a bot while a send is pending. A crash can require manual
+   // reconciliation; do not silently reroute an in-flight send.
+   if(Object.values(org.rows[0].payload.sends||{}).some(x=>x?.status==='pending'))throw Error('bot_send_pending');
    const existing=await c.query('SELECT bot_id,revision,token_box,secret_box FROM crm_org_experiment.bots WHERE organization_id=$1 FOR UPDATE',[orgId]);
    if(existing.rowCount){const row=existing.rows[0];unseal(key,orgId,row.bot_id,row.revision,'token',row.token_box);unseal(key,orgId,row.bot_id,row.revision,'secret',row.secret_box);}
    const revision=(existing.rows[0]?.revision||0)+1,route=crypto.randomBytes(24).toString('base64url'),secret=crypto.randomBytes(32).toString('base64url');

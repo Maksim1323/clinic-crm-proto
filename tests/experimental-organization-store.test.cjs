@@ -280,10 +280,36 @@ test('single experimental server receives each bot webhook only into its own cli
  assert.equal((await webhook(botA,update(10,'не повторять'))).status,200);
  assert.deepEqual((await req('/api/telegram/conversations/42',{token:ua.token})).data.messages.map(x=>x.text),['первая']);
  assert.deepEqual((await req('/api/telegram/conversations/42',{token:ub.token})).data.messages.map(x=>x.text),['вторая']);
- assert.equal((await req('/api/telegram/conversations/42/send',{method:'POST',token:ua.token,data:{text:'x',requestId:'q'.repeat(20)}})).status,503);
+ assert.equal((await req('/api/telegram/conversations/999/send',{method:'POST',token:ua.token,data:{text:'x',requestId:'q'.repeat(20)}})).status,404);
  const found=await bots.route(botA.route,botA.secret),rotated=await bots.connect('first','123456:'+'c'.repeat(35));let called=false;
  await assert.rejects(backend.transactWebhook(found,botA.route,botA.secret,()=>{called=true;}),/invalid_webhook/);assert.equal(called,false);
  assert.equal((await webhook(botA,update(11,'старый бот'))).status,403);assert.equal((await webhook(rotated,update(11,'новый бот'))).status,200);
  assert.deepEqual((await req('/api/telegram/conversations/42',{token:ua.token})).data.messages.map(x=>x.text),['первая','новый бот']);
  assert.deepEqual((await req('/api/telegram/conversations/42',{token:ub.token})).data.messages.map(x=>x.text),['вторая']);
+});
+
+test('single experimental server sends through the correct clinic bot and fences reconnects',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),identity=require('../src/workflow/identity'),{createServer}=require('../src/app'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const backend=openExperimentalStore(url);await backend.ready;t.after(()=>backend.close());const secret=await identity.passwordHash('test-password'),state=text=>({updates:[],conversations:{'42':{id:'42',name:'Тест',messages:[{id:'1',direction:'in',text}]}},sends:{},jobs:[]});const a=state('первая'),b=state('вторая');
+ const ua=identity.bootstrap(a,{login:'first_manager',name:'Первый'},secret),ub=identity.bootstrap(b,{login:'second_manager',name:'Второй'},secret);await backend.create('first','Первая',a);await backend.create(other,'Вторая',b);
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async t=>({id:Number(t.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());
+ const tokenA='123456:'+'a'.repeat(35),tokenB='654321:'+'b'.repeat(35),newToken='123456:'+'c'.repeat(35);await bots.connect('first',tokenA);await bots.connect(other,tokenB);
+ let unblock,notify;const entered=new Promise(r=>{notify=r;}),gate=new Promise(r=>{unblock=r;}),calls=[];
+ const fake=async(url,opt)=>{const body=JSON.parse(opt.body);calls.push({url,body});if(body.text==='первый ожидает'){notify();await gate;}if(body.text==='сбой')throw Error('synthetic network failure');return {ok:true,json:async()=>({ok:true,result:{message_id:77}})};};
+ const scoped={ready:backend.ready,kind:'experimental-postgres',transact:fn=>backend.transact('first',fn),close:async()=>{}};const app=createServer({testStore:scoped,testOrganizations:backend,testBots:bots,env:{AI_AUTO_REPLY:'false'},fetch:fake});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));t.after(()=>unblock());
+ const base='http://127.0.0.1:'+app.address().port;
+ async function req(path,{method='GET',token,data}={}){const r=await fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};}
+ const send=(token,text,key='same_request_123456')=>req('/api/telegram/conversations/42/send',{method:'POST',token,data:{text,requestId:key}});
+ const pending=send(ua.token,'первый ожидает');await entered;
+ assert.equal((await send(ua.token,'дубликат')).status,409);assert.equal((await send(ub.token,'ответ второй')).status,200);
+ await assert.rejects(bots.connect('first',newToken),/bot_send_pending/);
+ assert.equal((await req('/api/auth/logout',{method:'POST',token:ua.token,data:{}})).status,200);unblock();assert.equal((await pending).status,200);
+ const firstState=await backend.transact('first',s=>structuredClone(s));assert.equal(firstState.sends.same_request_123456.status,'sent');assert.equal(firstState.conversations['42'].messages.at(-1).text,'первый ожидает');
+ assert.match(calls.find(c=>c.body.text==='первый ожидает').url,new RegExp('bot'+tokenA+'/sendMessage$'));assert.match(calls.find(c=>c.body.text==='ответ второй').url,new RegExp('bot'+tokenB+'/sendMessage$'));
+ const login=await req('/api/auth/login',{method:'POST',data:{login:'first_manager',password:'test-password'}});assert.equal(login.status,200);const ta=login.data.token;
+ const stale=await bots.credentials('first');await bots.connect('first',newToken);let staleCalled=false;await assert.rejects(backend.transactByTokenWithBot(ta,stale,()=>{staleCalled=true;}),/bot_changed/);assert.equal(staleCalled,false);
+ assert.equal((await send(ta,'после замены','after_rotate_1234567')).status,200);assert.match(calls.find(c=>c.body.text==='после замены').url,new RegExp('bot'+newToken+'/sendMessage$'));
+ const fail=await send(ta,'сбой','failure_request_1234');assert.equal(fail.status,502);assert.equal((await send(ta,'сбой','failure_request_1234')).status,409);assert.equal((await backend.transact('first',s=>s.sends.failure_request_1234.status)),'unknown');
+ const viewA=await req('/api/telegram/conversations/42',{token:ta}),viewB=await req('/api/telegram/conversations/42',{token:ub.token});assert(viewA.data.messages.some(m=>m.text==='после замены'));assert(!viewA.data.messages.some(m=>m.text==='ответ второй'));assert(viewB.data.messages.some(m=>m.text==='ответ второй'));assert(!viewB.data.messages.some(m=>m.text==='после замены'));assert(!JSON.stringify(viewA.data).includes(newToken));
 });

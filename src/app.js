@@ -175,7 +175,7 @@ function createServer(options={}) {
       await store.ready;if(testOrganizations)await testOrganizations.ready;
       if(req.method==='GET'&&files(req,res,pathname))return;
       if(req.method==='GET'&&pathname==='/health'){await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
-      if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||/\/send$/.test(pathname)&&pathname.startsWith('/api/telegram/')||!testBots&&pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
+      if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||!testBots&&pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
       const testHook=testBots&&pathname.match(/^\/api\/telegram\/webhook\/([a-zA-Z0-9_-]{32})$/);
       if(testHook&&req.method==='POST'){
         const secret=req.headers['x-telegram-bot-api-secret-token'],found=await testBots.route(testHook[1],secret);if(!found)return fail(res,403,'Недопустимый webhook');
@@ -352,7 +352,26 @@ function createServer(options={}) {
           if(changed.length||extraChanged||visibilityChanged){c.patientVersion=version+1;identity.audit(state,u,'telegram_patient_updated','conversation',id);}if(data.personalVisibility!==undefined){personalCardVisibility.apply(u,'tg_'+id,data.personalVisibility);identity.audit(state,u,'preferences_updated','staff',u.id);}return response(200,{...telegramPatient.view(c,u),patientSources:c.patientSources,patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,assigneeUserId:c.assigneeUserId||'',...(data.personalVisibility!==undefined?{user:identity.publicUser(u),personalVisibilityApplied:true}:{})});});return json(res,result.status,result.data);
       }
       if(req.method==='POST'&&action==='send'){
-        if(!tg)return fail(res,503,'TELEGRAM_BOT_TOKEN не настроен.');const b=await body(req),text=typeof b.text==='string'?b.text.trim():'',key=String(b.requestId||'');if(!text||text.length>4096||!/^[a-zA-Z0-9_-]{16,100}$/.test(key))return fail(res,400,'Проверьте текст сообщения и идентификатор запроса.');
+        if(!testOrganizations&&!tg)return fail(res,503,'TELEGRAM_BOT_TOKEN не настроен.');const b=await body(req),text=typeof b.text==='string'?b.text.trim():'',key=String(b.requestId||'');if(!text||text.length>4096||!/^[a-zA-Z0-9_-]{16,100}$/.test(key))return fail(res,400,'Проверьте текст сообщения и идентификатор запроса.');
+        if(testOrganizations){
+          // Test-only path: resolve the clinic from the session, then validate
+          // the same bot revision under lock before reserving the send.
+          let orgId,creds,start;
+          try{orgId=await testOrganizations.organizationForToken(token);creds=await testBots.credentials(orgId);if(!creds)return fail(res,503,'Бот клиники не подключён.');
+            start=await testOrganizations.transactByTokenWithBot(token,creds,(state,u)=>{
+              const c=state.conversations[id];if(!c)return error(404,'Чат не найден');if(state.sends[key])return error(409,'Этот запрос уже обрабатывался. Проверьте историю перед повторной отправкой.');if(state.jobs.some(j=>j.chatId===id&&j.stage==='sending'))return error(409,'ИИ уже отправляет ответ.');
+              delete c.intake;delete c.awaitingContactReply;delete c.waitingPaused;c.modeVersion=(c.modeVersion||0)+1;state.jobs.filter(j=>j.chatId===id&&j.stage==='queued').forEach(j=>j.stage='done');c.mode='assigned';if(!c.handoff)c.handoff={reason:'Сотрудник отвечает вручную',summary:shortContext(c),at:new Date().toISOString()};
+              state.sends[key]={chatId:id,status:'pending',at:new Date().toISOString(),actorId:u.id,actorName:u.name,botRevision:creds.revision,botRoute:creds.route};identity.audit(state,u,'telegram_send_requested','conversation',id);return response(200,{ok:true});
+            });
+          }catch(e){if(e.message==='unauthorized')return fail(res,401,'Сессия закончилась. Войдите снова.');if(e.message==='bot_changed')return fail(res,409,'Бот изменился. Повторите отправку.');throw e;}
+          if(start.value.status!==200)return json(res,start.value.status,start.value.data);
+          let sent;try{sent=await createTelegram(external,creds.token).send(id,text);}catch(_){sent=null;}
+          // Finish by the server-resolved organization, not a client parameter;
+          // preserve the outcome even if the employee logged out during sending.
+          const finish=await testOrganizations.transact(start.organizationId,state=>{const c=state.conversations[id],entry=state.sends[key];if(!c||!entry||entry.botRevision!==creds.revision||entry.botRoute!==creds.route)return error(502,'Результат отправки неизвестен. Проверьте Telegram перед повтором.');
+            if(!sent){entry.status='unknown';return error(502,'Результат отправки неизвестен. Проверьте Telegram перед повтором.');}if(!sent.ok){entry.status='failed';return error(502,'Telegram не подтвердил отправку.');}
+            entry.status='sent';c.messages.push({id:String(sent.result?.message_id||key),direction:'out',author:'admin',staffId:entry.actorId,staffName:entry.actorName,text,at:new Date().toISOString()});return response(200,{ok:true});});return json(res,finish.status,finish.data);
+        }
         const start=await tx(state=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');if(state.sends[key])return error(409,'Этот запрос уже обрабатывался. Проверьте историю перед повторной отправкой.');if(state.jobs.some(j=>j.chatId===id&&j.stage==='sending'))return error(409,'ИИ уже отправляет ответ. Дождитесь результата и обновите чат.');delete c.intake;delete c.awaitingContactReply;delete c.waitingPaused;c.modeVersion=(c.modeVersion||0)+1;state.jobs.filter(j=>j.chatId===id&&j.stage==='queued').forEach(j=>j.stage='done');c.mode='assigned';if(!c.handoff)c.handoff={reason:'Сотрудник отвечает вручную',summary:shortContext(c),at:new Date().toISOString()};state.sends[key]={chatId:id,status:'pending',at:new Date().toISOString(),actorId:actor.id,actorName:actor.name};identity.audit(state,actor,'telegram_send_requested','conversation',id);return response(200,{ok:true});});
         if(start.status!==200)return json(res,start.status,start.data);
         let sent;try{sent=await telegram.send(id,text);}catch(_){sent=null;}
