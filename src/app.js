@@ -143,7 +143,7 @@ function createServer(options={}) {
       await store.ready;if(testOrganizations)await testOrganizations.ready;
       if(req.method==='GET'&&files(req,res,pathname))return;
       if(req.method==='GET'&&pathname==='/health'){await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
-      if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname.startsWith('/api/telegram/')||pathname.startsWith('/api/assistant/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
+      if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
       if(req.method==='POST'&&pathname==='/api/telegram/webhook'){
         if(hookSecret.length<24||!equal(req.headers['x-telegram-bot-api-secret-token'],hookSecret))return fail(res,403,'Недопустимый webhook');
         const u=await body(req);if(!Number.isSafeInteger(u.update_id))return fail(res,400,'Некорректный update_id');

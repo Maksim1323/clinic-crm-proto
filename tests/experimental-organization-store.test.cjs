@@ -177,7 +177,7 @@ test('single experimental server selects clinic from session, never from request
  assert.equal((await req('/api/manual/patients/'+pB,{method:'PUT',token:ta,headers:pretendOther,data:{expectedVersion:1,record:patient('Подмена')}})).status,409);
  assert.equal((await req('/api/manage/staff/'+bb.user.id,{method:'DELETE',token:ta,data:{confirmed:true}})).status,404);
  assert.equal((await req('/api/patients/search?q='+encodeURIComponent('Вторая'),{token:ta})).data.items.length,0);
- assert.equal((await req('/api/telegram/webhook',{method:'POST',data:{update_id:5}})).status,503);assert.equal((await req('/api/assistant/command',{method:'POST',token:ta,data:{text:'Найди пациента'}})).status,503);
+ assert.equal((await req('/api/telegram/webhook',{method:'POST',data:{update_id:5}})).status,503);assert.equal((await req('/api/assistant/command',{method:'POST',token:ta,data:{text:'Найди пациента по имени Вторая'}})).data.items.length,0);
  assert.equal((await req('/api/auth/bootstrap',{method:'POST',data:{login:'intruder',name:'x',password:'test-password',setupToken:'anything'}})).status,403);
  assert.equal((await req('/api/auth/logout',{method:'POST',token:ta,data:{}})).status,200);assert.equal((await req('/api/auth/me',{token:ta})).status,401);assert.equal((await req('/api/auth/me',{token:tb})).data.id,bb.user.id);
 });
@@ -206,4 +206,36 @@ test('single experimental server registers clinics atomically and rejects concur
  await pool.query('CREATE TRIGGER reject_new BEFORE INSERT ON crm_org_experiment.organizations FOR EACH ROW EXECUTE FUNCTION crm_org_experiment.reject_new()');
  await assert.rejects(backend.register({organizationName:'No clinic',login:'nevercreated',name:'Manager',password:'test-password'}),/forced_registration_failure/);
  assert.equal((await pool.query('SELECT count(*) n FROM crm_org_experiment.organizations')).rows[0].n,'2');assert.equal((await pool.query("SELECT count(*) n FROM crm_org_experiment.logins WHERE login='nevercreated'")).rows[0].n,'0');
+});
+
+test('single experimental server isolates assistant contexts and proposals across clinics',{skip:!url},async t=>{
+ const identity=require('../src/workflow/identity'),{createServer}=require('../src/app');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const backend=openExperimentalStore(url);await backend.ready;t.after(()=>backend.close());
+ const seed=(message)=>({updates:[],conversations:{'42':{id:'42',name:'Чат',messages:[{id:'1',direction:'in',text:message}]}},sends:{},jobs:[]});
+ const a=seed('FIRST_PRIVATE_CONTEXT'),b=seed('SECOND_PRIVATE_CONTEXT'),secret=await identity.passwordHash('test-password');
+ const ua=identity.bootstrap(a,{login:'a_manager',name:'Первый'},secret),ub=identity.bootstrap(b,{login:'b_manager',name:'Второй'},secret);
+ b.conversations['99']={id:'99',name:'Только вторая',messages:[{id:'99',direction:'in',text:'SECOND_ONLY'}]};await backend.create('first','Первая',a);await backend.create(other,'Вторая',b);
+ const calls=[];let pause=false,release,entered;const fake=async(_url,opt)=>{const body=JSON.parse(opt.body);calls.push(body);if(pause){entered();await new Promise(r=>{release=r;});pause=false;}
+  const task=body.systemInstruction.parts[0].text.includes('needsAction'),answer=task?{needsAction:true,title:'Связаться с пациентом'}:{summary:'Тестовое краткое содержание'};
+  return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify(answer)}]}}]})};};
+ const scoped={ready:backend.ready,kind:'experimental-postgres',transact:fn=>backend.transact('first',fn),close:async()=>{}};
+ const app=createServer({testStore:scoped,testOrganizations:backend,env:{AI_AUTO_REPLY:'false',GEMINI_API_KEY:'fake'},fetch:fake});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const base='http://127.0.0.1:'+app.address().port;
+ async function req(path,{method='GET',token,data}={}){const r=await fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};}
+ const command=(token,text,chatId='42')=>req('/api/assistant/command',{method:'POST',token,data:{text,chatId}});
+ const sA=await command(ua.token,'Кратко перескажи переписку'),sB=await command(ub.token,'Кратко перескажи переписку');assert.equal(sA.status,200);assert.equal(sB.status,200);
+ assert.match(JSON.stringify(calls[0]),/FIRST_PRIVATE_CONTEXT/);assert.doesNotMatch(JSON.stringify(calls[0]),/SECOND_PRIVATE_CONTEXT/);assert.match(JSON.stringify(calls[1]),/SECOND_PRIVATE_CONTEXT/);assert.doesNotMatch(JSON.stringify(calls[1]),/FIRST_PRIVATE_CONTEXT/);
+ assert.equal((await command(ua.token,'Кратко перескажи переписку','99')).status,404);assert.equal(calls.length,2);
+ const proposal=await command(ua.token,'Подготовь задачу по этому диалогу');assert.equal(proposal.status,200);
+ const confirm={proposalId:proposal.data.proposalId,title:proposal.data.title,assigneeUserId:ua.user.id,dueAt:null,reviewed:true};
+ assert.equal((await req('/api/assistant/proposals/confirm',{method:'POST',token:ub.token,data:{...confirm,assigneeUserId:ub.user.id}})).status,404);
+ const result=await Promise.all([req('/api/assistant/proposals/confirm',{method:'POST',token:ua.token,data:confirm}),req('/api/assistant/proposals/confirm',{method:'POST',token:ua.token,data:confirm})]);assert.deepEqual(result.map(x=>x.status).sort(),[200,409]);
+ assert.equal((await req('/api/manual',{token:ua.token})).data.tasks.length,1);assert.equal((await req('/api/manual',{token:ub.token})).data.tasks.length,0);
+ // A changed chat in the other clinic does not invalidate this request.
+ pause=true;let started=new Promise(r=>{entered=r;});let pending=command(ua.token,'Кратко перескажи переписку');await started;
+ await backend.transact(other,s=>{s.conversations['42'].messages.push({id:'2',direction:'in',text:'SECOND_NEW'});});release();assert.equal((await pending).status,200);
+ // A changed chat in the same clinic invalidates the pending answer.
+ pause=true;started=new Promise(r=>{entered=r;});pending=command(ua.token,'Кратко перескажи переписку');await started;
+ await backend.transact('first',s=>{s.conversations['42'].messages.push({id:'2',direction:'in',text:'FIRST_NEW'});});release();assert.equal((await pending).status,409);
 });
