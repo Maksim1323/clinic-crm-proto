@@ -49,11 +49,12 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- async function transact(id,fn){
+ async function transactInternal(id,fn,guard){
   await ready;if(!ID.test(id)||typeof fn!=='function')throw Error('invalid_organization');
   const c=await pool.connect();try{
    await c.query('BEGIN');const r=await c.query('SELECT payload FROM crm_org_experiment.organizations WHERE id=$1 FOR UPDATE',[id]);
    if(r.rowCount!==1)throw Error('organization_not_found');
+   if(guard)await guard(c);
    const state=r.rows[0].payload;
    // Do not accept values that were silently rounded while parsing JSONB.
    const equal=await c.query('SELECT payload=$2::jsonb AS same FROM crm_org_experiment.organizations WHERE id=$1',[id,JSON.stringify(state)]);
@@ -64,6 +65,16 @@ function openExperimentalStore(databaseUrl){
    await syncIndexes(c,id,state);
    await c.query('COMMIT');return value;
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+ }
+ const transact=(id,fn)=>transactInternal(id,fn,null);
+ // Recheck a previously authenticated webhook under the organization and bot
+ // locks in the same transaction as the update. Lock order matches reconnect.
+ async function transactWebhook(found,route,secret,fn){
+  if(!found||!ID.test(found.organizationId)||typeof found.botId!=='string'||!Number.isSafeInteger(found.revision)||typeof route!=='string'||!/^[a-zA-Z0-9_-]{32}$/.test(route)||typeof secret!=='string'||!/^[a-zA-Z0-9_-]{43}$/.test(secret)||typeof fn!=='function')throw Error('invalid_webhook');
+  return transactInternal(found.organizationId,fn,async c=>{
+   const r=await c.query('SELECT 1 FROM crm_org_experiment.bots WHERE organization_id=$1 AND bot_id=$2 AND revision=$3 AND route_id=$4 AND secret_hash=$5 FOR UPDATE',[found.organizationId,found.botId,found.revision,route,identity.hash(secret)]);
+   if(r.rowCount!==1)throw Error('invalid_webhook');
+  });
  }
  // The organization is resolved only from a server-maintained session index.
  // Recheck the user and token inside the locked organization transaction so a
@@ -146,6 +157,6 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,transactByToken,login,register,migrateLegacy,close:()=>pool.end()};
+ return {ready,create,transact,transactByToken,transactWebhook,login,register,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};

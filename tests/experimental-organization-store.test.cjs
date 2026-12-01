@@ -262,3 +262,28 @@ test('local experiment: encrypted bot credentials, unique bot ownership and secr
  // Ciphertexts cannot be moved to another organization even if the DB is altered.
  await pool.query("UPDATE crm_org_experiment.bots SET token_box=(SELECT token_box FROM crm_org_experiment.bots WHERE organization_id='first') WHERE organization_id=$1",[other]);await assert.rejects(bots.credentials(other),/bot_credentials_unavailable/);
 });
+
+test('single experimental server receives each bot webhook only into its own clinic',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),identity=require('../src/workflow/identity'),{createServer}=require('../src/app'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const backend=openExperimentalStore(url);await backend.ready;t.after(()=>backend.close());const state=()=>({updates:[],conversations:{},sends:{},jobs:[]}),a=state(),b=state(),secret=await identity.passwordHash('test-password');
+ const ua=identity.bootstrap(a,{login:'first_manager',name:'Первый'},secret),ub=identity.bootstrap(b,{login:'second_manager',name:'Второй'},secret);await backend.create('first','Первая',a);await backend.create(other,'Вторая',b);
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async t=>({id:Number(t.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());
+ const botA=await bots.connect('first','123456:'+'a'.repeat(35)),botB=await bots.connect(other,'654321:'+'b'.repeat(35));
+ const scoped={ready:backend.ready,kind:'experimental-postgres',transact:fn=>backend.transact('first',fn),close:async()=>{}};
+ const app=createServer({testStore:scoped,testOrganizations:backend,testBots:bots,env:{AI_AUTO_REPLY:'false'}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const base='http://127.0.0.1:'+app.address().port;
+ async function req(path,{method='GET',token,data,hook}={}){const r=await fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(hook?{'x-telegram-bot-api-secret-token':hook}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};}
+ const update=(id,text)=>({update_id:id,message:{message_id:id,chat:{id:42,type:'private'},from:{first_name:'Тест'},text}}),webhook=(bot,data,hook=bot.secret)=>req('/api/telegram/webhook/'+bot.route,{method:'POST',hook,data});
+ assert.equal((await webhook(botA,update(10,'первая'),botB.secret)).status,403);
+ assert.equal((await webhook(botA,update(10,'первая'))).status,200);assert.equal((await webhook(botB,update(10,'вторая'))).status,200);
+ assert.equal((await webhook(botA,update(10,'не повторять'))).status,200);
+ assert.deepEqual((await req('/api/telegram/conversations/42',{token:ua.token})).data.messages.map(x=>x.text),['первая']);
+ assert.deepEqual((await req('/api/telegram/conversations/42',{token:ub.token})).data.messages.map(x=>x.text),['вторая']);
+ assert.equal((await req('/api/telegram/conversations/42/send',{method:'POST',token:ua.token,data:{text:'x',requestId:'q'.repeat(20)}})).status,503);
+ const found=await bots.route(botA.route,botA.secret),rotated=await bots.connect('first','123456:'+'c'.repeat(35));let called=false;
+ await assert.rejects(backend.transactWebhook(found,botA.route,botA.secret,()=>{called=true;}),/invalid_webhook/);assert.equal(called,false);
+ assert.equal((await webhook(botA,update(11,'старый бот'))).status,403);assert.equal((await webhook(rotated,update(11,'новый бот'))).status,200);
+ assert.deepEqual((await req('/api/telegram/conversations/42',{token:ua.token})).data.messages.map(x=>x.text),['первая','новый бот']);
+ assert.deepEqual((await req('/api/telegram/conversations/42',{token:ub.token})).data.messages.map(x=>x.text),['вторая']);
+});

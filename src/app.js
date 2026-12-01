@@ -32,8 +32,9 @@ function createServer(options={}) {
   const store=options.testStore||openTransactionStore(config), external=createExternalClient(callFetch), telegram=createTelegram(external,tg);
   // Test-only injected organization router, never selected by environment or HTTP.
   // Non-scoped integrations stay disabled in this mode until separately migrated.
-  const testOrganizations=options.testOrganizations||null;
-  if(testOrganizations&&!options.testStore)throw Error('experimental_store_required');
+  const testOrganizations=options.testOrganizations||null,testBots=options.testBots||null;
+  if(testOrganizations&&!options.testStore||testBots&&!testOrganizations)throw Error('experimental_store_required');
+  if(testOrganizations&&autoEnabled)throw Error('experimental_ai_queue_disabled');
   const aiFetch=config.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
   const ai=createAI(config,aiFetch===callFetch?external:createExternalClient(aiFetch),aiFetch);
   const LEASE_MS=180000;
@@ -127,27 +128,7 @@ function createServer(options={}) {
       c.messages.push({id:String(result.result?.message_id||key),direction:'out',author:task.notice?'system':'ai',text:task.text,at:new Date().toISOString()});job.stage='done';
     });
   }
-  let processing=false,closed=false;
-  function schedule(){if(!closed&&!testOrganizations)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди тестового ИИ')));}
-  async function drain(){
-    if(processing||closed)return;processing=true;
-    try{while(!closed){const task=await claimJob();if(!task)break;if(task.skip)continue;if(task.notice){await deliver(task);continue;}const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);}}
-    finally{processing=false;}
-  }
-  const timer=setInterval(schedule,2000);timer.unref();store.ready.then(schedule).catch(()=>{});
-  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
-  const server=http.createServer(async(req,res)=>{
-    res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
-    const pathname=new URL(req.url,'http://localhost').pathname;
-    try{
-      await store.ready;if(testOrganizations)await testOrganizations.ready;
-      if(req.method==='GET'&&files(req,res,pathname))return;
-      if(req.method==='GET'&&pathname==='/health'){await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
-      if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
-      if(req.method==='POST'&&pathname==='/api/telegram/webhook'){
-        if(hookSecret.length<24||!equal(req.headers['x-telegram-bot-api-secret-token'],hookSecret))return fail(res,403,'Недопустимый webhook');
-        const u=await body(req);if(!Number.isSafeInteger(u.update_id))return fail(res,400,'Некорректный update_id');
-        const result=await store.transact(state=>{
+  function processTelegramUpdate(state,u){
           if(state.updates.includes(u.update_id))return response(200,{ok:true});
           const m=u.message;
           if(m&&m.chat&&m.chat.type==='private'&&(typeof m.chat.id==='number'||typeof m.chat.id==='string')){
@@ -177,7 +158,35 @@ function createServer(options={}) {
             }
           }
           state.updates.push(u.update_id);state.updates=state.updates.slice(-3000);return response(200,{ok:true});
-        });schedule();return json(res,result.status,result.data);
+  }
+  let processing=false,closed=false;
+  function schedule(){if(!closed&&!testOrganizations)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди тестового ИИ')));}
+  async function drain(){
+    if(processing||closed)return;processing=true;
+    try{while(!closed){const task=await claimJob();if(!task)break;if(task.skip)continue;if(task.notice){await deliver(task);continue;}const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);}}
+    finally{processing=false;}
+  }
+  const timer=setInterval(schedule,2000);timer.unref();store.ready.then(schedule).catch(()=>{});
+  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
+  const server=http.createServer(async(req,res)=>{
+    res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
+    const pathname=new URL(req.url,'http://localhost').pathname;
+    try{
+      await store.ready;if(testOrganizations)await testOrganizations.ready;
+      if(req.method==='GET'&&files(req,res,pathname))return;
+      if(req.method==='GET'&&pathname==='/health'){await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
+      if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||/\/send$/.test(pathname)&&pathname.startsWith('/api/telegram/')||!testBots&&pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
+      const testHook=testBots&&pathname.match(/^\/api\/telegram\/webhook\/([a-zA-Z0-9_-]{32})$/);
+      if(testHook&&req.method==='POST'){
+        const secret=req.headers['x-telegram-bot-api-secret-token'],found=await testBots.route(testHook[1],secret);if(!found)return fail(res,403,'Недопустимый webhook');
+        const u=await body(req);if(!Number.isSafeInteger(u.update_id))return fail(res,400,'Некорректный update_id');
+        let result;try{result=await testOrganizations.transactWebhook(found,testHook[1],secret,state=>processTelegramUpdate(state,u));}catch(e){if(e.message==='invalid_webhook')return fail(res,403,'Недопустимый webhook');throw e;}
+        return json(res,result.status,result.data);
+      }
+      if(req.method==='POST'&&pathname==='/api/telegram/webhook'){
+        if(hookSecret.length<24||!equal(req.headers['x-telegram-bot-api-secret-token'],hookSecret))return fail(res,403,'Недопустимый webhook');
+        const u=await body(req);if(!Number.isSafeInteger(u.update_id))return fail(res,400,'Некорректный update_id');
+        const result=await store.transact(state=>processTelegramUpdate(state,u));schedule();return json(res,result.status,result.data);
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
       if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured});}
