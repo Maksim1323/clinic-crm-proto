@@ -4,6 +4,7 @@
 const {Pool}=require('pg');
 const {isDeepStrictEqual}=require('node:util');
 const {preview}=require('./tenant-migration-preview');
+const relational=require('./relational-state');
 const ID=/^(?:first|org_[a-f0-9]{32})$/;
 function openExperimentalStore(databaseUrl){
  let url;try{url=new URL(databaseUrl);}catch(_){throw Error('experimental_database_only');}
@@ -15,6 +16,7 @@ function openExperimentalStore(databaseUrl){
    if(r.rows[0].db!=='crm_org_test'||!['127.0.0.1/32','127.0.0.1','::1/128','::1'].includes(r.rows[0].addr))throw Error('experimental_database_only');
    await c.query('CREATE SCHEMA IF NOT EXISTS crm_org_experiment');
    await c.query('CREATE TABLE IF NOT EXISTS crm_org_experiment.organizations (id text PRIMARY KEY,name text NOT NULL,payload jsonb NOT NULL,revision bigint NOT NULL DEFAULT 0)');
+   await c.query('CREATE TABLE IF NOT EXISTS crm_org_experiment.migration (id integer PRIMARY KEY CHECK(id=1),source_hash text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())');
   }finally{c.release();}
  })();
  async function create(id,name,source){
@@ -43,6 +45,41 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return value;
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,close:()=>pool.end()};
+ // Test-only cutover experiment: lock legacy writers before reading the source,
+ // then commit the new copy and a write fence in one transaction. This is not a
+ // deployable migration; operational backup and rollback remain separate work.
+ async function migrateLegacy(){
+  await ready;const c=await pool.connect();try{
+   await c.query('BEGIN');
+   // Acquire the table lock BEFORE the row lock/trigger DDL to avoid a deadlock
+   // with a legacy writer holding a RowExclusive table lock and waiting on rows.
+   await c.query('LOCK TABLE clinic_state IN ACCESS EXCLUSIVE MODE');
+   const receipt=await c.query('SELECT source_hash FROM crm_org_experiment.migration WHERE id=1');
+   if(receipt.rowCount){
+    const fence=await c.query("SELECT 1 FROM pg_trigger WHERE tgrelid='clinic_state'::regclass AND tgname='crm_org_experiment_legacy_fence' AND NOT tgisinternal AND tgenabled IN ('O','A')");
+    const first=await c.query("SELECT 1 FROM crm_org_experiment.organizations WHERE id='first'");
+    const source=await c.query('SELECT md5(payload::text) AS hash FROM clinic_state WHERE id=1');
+    if(fence.rowCount!==1||first.rowCount!==1||source.rowCount!==1||source.rows[0].hash!==receipt.rows[0].source_hash)throw Error('migration_incomplete');
+    await c.query('COMMIT');return {status:'already_migrated'};
+   }
+   const existing=await c.query('SELECT 1 FROM crm_org_experiment.organizations LIMIT 1');
+   if(existing.rowCount)throw Error('target_not_empty');
+   const legacy=await c.query('SELECT payload,md5(payload::text) AS hash FROM clinic_state WHERE id=1 FOR UPDATE');
+   const meta=await c.query('SELECT version,legacy_hash FROM crm_v2.migration_meta WHERE id=1');
+   if(legacy.rowCount!==1||meta.rowCount!==1||meta.rows[0].version!==1||legacy.rows[0].hash!==meta.rows[0].legacy_hash)throw Error('inconsistent_source');
+   const source=relational.join(await relational.readMaps(c));
+   if(!isDeepStrictEqual(source,legacy.rows[0].payload))throw Error('inconsistent_source');
+   const candidate=preview(source).organizations.first.state;
+   const precise=await c.query('SELECT payload=$1::jsonb AS same FROM clinic_state WHERE id=1',[JSON.stringify(candidate)]);
+   if(!precise.rows[0]?.same)throw Error('roundtrip_mismatch');
+   const inserted=await c.query("INSERT INTO crm_org_experiment.organizations(id,name,payload) VALUES('first','Первая клиника',$1::jsonb) RETURNING payload",[JSON.stringify(candidate)]);
+   if(!isDeepStrictEqual(inserted.rows[0].payload,source))throw Error('roundtrip_mismatch');
+   await c.query("CREATE FUNCTION crm_org_experiment.block_legacy_writes() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'legacy_write_blocked'; END $$");
+   await c.query('CREATE TRIGGER crm_org_experiment_legacy_fence BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON clinic_state FOR EACH STATEMENT EXECUTE FUNCTION crm_org_experiment.block_legacy_writes()');
+   await c.query('INSERT INTO crm_org_experiment.migration(id,source_hash) VALUES(1,$1)',[legacy.rows[0].hash]);
+   await c.query('COMMIT');return {status:'migrated'};
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+ }
+ return {ready,create,transact,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};
