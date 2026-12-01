@@ -217,6 +217,7 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,transactWithBot,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,pendingOrganizations,login,register,recoverAfterTestShutdown,migrateLegacy,close:()=>pool.end()};
+ async function check(){await ready;await pool.query('SELECT 1 FROM crm_org_experiment.organizations LIMIT 1');}
+ return {ready,check,create,transact,transactWithBot,transactByToken,organizationForToken,transactByTokenWithBot,transactWebhook,pendingOrganizations,login,register,recoverAfterTestShutdown,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};

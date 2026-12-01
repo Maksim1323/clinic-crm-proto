@@ -171,7 +171,7 @@ function createServer(options={}) {
     try{
       await store.ready;if(testOrganizations)await testOrganizations.ready;
       if(req.method==='GET'&&files(req,res,pathname))return;
-      if(req.method==='GET'&&pathname==='/health'){await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
+      if(req.method==='GET'&&pathname==='/health'){if(testOrganizations)await testOrganizations.check();else await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
       if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||!testBots&&pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
       const testHook=testBots&&pathname.match(/^\/api\/telegram\/webhook\/([a-zA-Z0-9_-]{32})$/);
       if(testHook&&req.method==='POST'){
@@ -342,11 +342,16 @@ function createServer(options={}) {
       }
       const match=pathname.match(/^\/api\/telegram\/conversations\/(-?\d{1,20})(?:\/(patient|send|take|resume|assign))?$/);if(!match)return fail(res,404,'Не найдено');
       const id=match[1],action=match[2];
-      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];return !c?error(404,'Чат не найден'):response(200,{id:c.id,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive:!!(autoEnabled&&tg&&c.mode==='waiting'&&!c.waitingPaused),...telegramPatient.view(c,u),patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,'tg_'+id)});});return json(res,result.status,result.data);}
+      let testChatBotReady=false;
+      if(testSimulatedAuto&&((req.method==='GET'&&!action)||(req.method==='POST'&&action==='resume'))){
+        try{const orgId=await testOrganizations.organizationForToken(token);testChatBotReady=!!await testBots.credentials(orgId);}
+        catch(e){if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;}
+      }
+      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];return !c?error(404,'Чат не найден'):response(200,{id:c.id,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive:!!(autoEnabled&&(tg||testChatBotReady)&&c.mode==='waiting'&&!c.waitingPaused),...telegramPatient.view(c,u),patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,'tg_'+id)});});return json(res,result.status,result.data);}
       if(req.method==='POST'&&action==='assign'){const d=await body(req);if(typeof d.assigneeUserId!=='string')return fail(res,400,'Выберите сотрудника.');const r=await tx((s,u)=>{const c=s.conversations[id];if(!c)return error(404,'Чат не найден');if(d.assigneeUserId&&(!identity.VALID_ID.test(d.assigneeUserId)||!s.staffUsers[d.assigneeUserId]?.active))return error(400,'Выберите активного сотрудника.');c.assigneeUserId=d.assigneeUserId;identity.audit(s,u,'conversation_assigned','conversation',id);return response(200,{ok:true});});return json(res,r.status,r.data);}
       if(req.method==='POST'&&['take','resume'].includes(action)){
         const result=await tx(state=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
-          if(action==='resume'&&(!autoEnabled||!tg||ai.configError))return error(503,ai.configError||'Автоответ ИИ не включён или Telegram не настроен.');
+          if(action==='resume'&&(!autoEnabled||(!(tg||testChatBotReady))||(!testSimulatedAuto&&ai.configError)))return error(503,testSimulatedAuto?'Тестовый бот не подключён.':ai.configError||'Автоответ ИИ не включён или Telegram не настроен.');
           if(state.jobs.some(j=>j.chatId===id&&(j.stage==='sending'||(action==='resume'&&j.stage==='generating'))))return error(409,'Завершается предыдущее действие; обновите чат через несколько секунд.');
           delete c.intake;delete c.awaitingContactReply;delete c.waitingPaused;c.modeVersion=(c.modeVersion||0)+1;state.jobs.filter(j=>j.chatId===id&&j.stage==='queued').forEach(j=>j.stage='done');
           if(action==='resume'){c.mode='ai';c.handoff=null;}else{c.mode='assigned';if(!c.handoff)c.handoff={reason:'Сотрудник взял диалог в работу',summary:shortContext(c),at:new Date().toISOString()};}identity.audit(state,actor,action==='take'?'conversation_taken':'conversation_resumed','conversation',id);return response(200,{ok:true});});return json(res,result.status,result.data);
