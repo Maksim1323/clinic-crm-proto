@@ -181,6 +181,11 @@ function createServer(options={}) {
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
       if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured});}
+      // The endpoint exists only in the explicitly injected local test mode.
+      if(testOrganizations&&req.method==='POST'&&pathname==='/api/auth/register'){
+        if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const result=await testOrganizations.register(await body(req));
+        return result.status===200?json(res,200,{user:result.user,token:result.token}):fail(res,result.status,result.error);
+      }
       if(req.method==='POST'&&pathname==='/api/auth/bootstrap'){
         if(testOrganizations)return fail(res,403,'Первоначальная настройка недоступна в эксперименте.');
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const d=await body(req),problem=identity.credentials(d.login,d.name,d.password);if(problem)return fail(res,400,problem);

@@ -98,6 +98,18 @@ function openExperimentalStore(databaseUrl){
    delete s.staffLoginFailures[identity.hash(loginName.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {status:200,user:identity.publicUser(u),token:identity.issue(s,u)};
   });
  }
+ // Experimental self-registration. The clinic, first manager and indexes are
+ // committed together by create(); no session is returned on a failed commit.
+ async function register(data){
+  if(!data||typeof data!=='object'||Array.isArray(data)||typeof data.organizationName!=='string'||!data.organizationName.trim()||data.organizationName.length>120)return {status:400,error:'Укажите название клиники (до 120 символов).'};
+  const issue=identity.credentials(data.login,data.name,data.password);if(issue)return {status:400,error:issue};
+  const secret=await identity.passwordHash(data.password),state={updates:[],conversations:{},sends:{},jobs:[]};
+  const made=identity.bootstrap(state,{login:data.login,name:data.name},secret);
+  if(made.error)return {status:400,error:made.error};
+  const id='org_'+require('node:crypto').randomUUID().replaceAll('-','');
+  try{await create(id,data.organizationName,state);}catch(e){if(e.code==='23505')return {status:409,error:'Такой логин уже занят.'};throw e;}
+  return {status:200,user:made.user,token:made.token};
+ }
  // Test-only cutover experiment: lock legacy writers before reading the source,
  // then commit the new copy and a write fence in one transaction. This is not a
  // deployable migration; operational backup and rollback remain separate work.
@@ -134,6 +146,6 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,transactByToken,login,migrateLegacy,close:()=>pool.end()};
+ return {ready,create,transact,transactByToken,login,register,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};

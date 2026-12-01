@@ -10,8 +10,9 @@ test('experimental storage refuses all non-designated databases and external add
 test('isolated PostgreSQL: two organization states survive restarts, concurrent updates and rollback',{skip:!url},async t=>{
  // Guard is evaluated before any connection; tests only drop the experimental
  // schema in the fixed, local, dedicated crm_org_test database.
- const store=openExperimentalStore(url);await store.ready;const pool=new Pool({connectionString:url});t.after(async()=>{await store.close();await pool.end();});
- await pool.query('TRUNCATE crm_org_experiment.organizations,crm_org_experiment.migration CASCADE');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();
+ const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const store=openExperimentalStore(url);await store.ready;t.after(async()=>{await store.close();await pool.end();});
  const one=sample(),copy=structuredClone(one);await store.create('first','Первая',one);assert.deepEqual(one,copy);
  const two={updates:[123],conversations:{'42':{messages:[{text:'второй бот'}]}},sends:{},jobs:[],manualPatients:{same:{name:'two'}},counter:0};await store.create(other,'Вторая',two);
  await assert.rejects(store.create('first','Повтор',two),/duplicate key/);
@@ -179,4 +180,30 @@ test('single experimental server selects clinic from session, never from request
  assert.equal((await req('/api/telegram/webhook',{method:'POST',data:{update_id:5}})).status,503);assert.equal((await req('/api/assistant/command',{method:'POST',token:ta,data:{text:'Найди пациента'}})).status,503);
  assert.equal((await req('/api/auth/bootstrap',{method:'POST',data:{login:'intruder',name:'x',password:'test-password',setupToken:'anything'}})).status,403);
  assert.equal((await req('/api/auth/logout',{method:'POST',token:ta,data:{}})).status,200);assert.equal((await req('/api/auth/me',{token:ta})).status,401);assert.equal((await req('/api/auth/me',{token:tb})).data.id,bb.user.id);
+});
+
+test('single experimental server registers clinics atomically and rejects concurrent duplicate logins',{skip:!url},async t=>{
+ const identity=require('../src/workflow/identity'),{createServer}=require('../src/app');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const backend=openExperimentalStore(url);await backend.ready;t.after(async()=>{await backend.close();await pool.end();});
+ const state={updates:[],conversations:{},sends:{},jobs:[],manualPatients:{'p_11111111111111111111111111111111':{id:'p_11111111111111111111111111111111',name:'Только первая',phone:'1234567',version:1}}};
+ identity.bootstrap(state,{login:'oldboss',name:'Old manager'},await identity.passwordHash('test-password'));await backend.create('first','Первая',state);
+ const scoped={ready:backend.ready,kind:'experimental-postgres',transact:fn=>backend.transact('first',fn),close:async()=>{}};
+ const app=createServer({testStore:scoped,testOrganizations:backend,env:{AI_AUTO_REPLY:'false'}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const base='http://127.0.0.1:'+app.address().port;
+ async function req(path,{method='GET',token,data}={}){const r=await fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};}
+ const register=(login,organizationName='Новая клиника')=>req('/api/auth/register',{method:'POST',data:{organizationName,login,name:'Новый управляющий',password:'test-password'}});
+ assert.equal((await register('oldboss')).status,409);assert.equal((await register('short',' ')).status,400);
+ const [r1,r2]=await Promise.all([register('sameuser','Одна'),register('SAMEUSER','Другая')]);assert.deepEqual([r1.status,r2.status].sort(),[200,409]);
+ const win=r1.status===200?r1:r2;assert.equal(win.data.user.role,'manager');assert.ok(win.data.token);assert.equal(r1.status===409?r1.data.token:r2.data.token,undefined);
+ assert.equal((await req('/api/manual',{token:win.data.token})).data.patients.length,0);
+ assert.equal((await req('/api/manage/staff',{token:win.data.token})).data.users.length,1);
+ assert.equal((await req('/api/auth/login',{method:'POST',data:{login:'sameuser',password:'test-password'}})).status,200);
+ assert.equal((await pool.query('SELECT count(*) n FROM crm_org_experiment.organizations')).rows[0].n,'2');
+ assert.equal((await pool.query('SELECT count(*) n FROM crm_org_experiment.logins')).rows[0].n,'2');
+ // An insertion failure cannot leave a clinic, login, session, or usable token.
+ await pool.query("CREATE FUNCTION crm_org_experiment.reject_new() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced_registration_failure'; END $$");
+ await pool.query('CREATE TRIGGER reject_new BEFORE INSERT ON crm_org_experiment.organizations FOR EACH ROW EXECUTE FUNCTION crm_org_experiment.reject_new()');
+ await assert.rejects(backend.register({organizationName:'No clinic',login:'nevercreated',name:'Manager',password:'test-password'}),/forced_registration_failure/);
+ assert.equal((await pool.query('SELECT count(*) n FROM crm_org_experiment.organizations')).rows[0].n,'2');assert.equal((await pool.query("SELECT count(*) n FROM crm_org_experiment.logins WHERE login='nevercreated'")).rows[0].n,'0');
 });
