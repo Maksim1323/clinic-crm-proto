@@ -78,6 +78,26 @@ function openExperimentalStore(databaseUrl){
    return fn(state,user);
   });
  }
+ // Experimental login: lookup is server-side and the account is rechecked
+ // under its clinic lock after the expensive password verification.
+ async function login(loginName,password){
+  await ready;
+  if(typeof loginName!=='string'||!/^[a-zA-Z0-9_.-]{3,40}$/.test(loginName)||typeof password!=='string'||Buffer.byteLength(password)>512)return {status:400};
+  const found=await pool.query('SELECT organization_id,user_id FROM crm_org_experiment.logins WHERE login=$1',[loginName.toLowerCase()]);
+  if(found.rowCount!==1){await identity.passwordMatches(password,{salt:'0'.repeat(32),hash:'0'.repeat(64)});return {status:401};}
+  const {organization_id:id,user_id:uid}=found.rows[0];
+  const snap=await transact(id,s=>{identity.ensure(s);return {user:s.staffUsers[uid]||null,count:identity.currentFailures(s,loginName).length};});
+  if(snap.count>=10)return {status:429};
+  const verified=await identity.passwordMatches(password,snap.user?.password||{salt:'0'.repeat(32),hash:'0'.repeat(64)});
+  return transact(id,s=>{
+   identity.ensure(s);if(identity.currentFailures(s,loginName).length>=10)return {status:429};
+   const u=s.staffUsers[uid];
+   if(!verified||!u?.active||u.id!==uid||u.login.toLowerCase()!==loginName.toLowerCase()||u.password.hash!==snap.user?.password?.hash){
+    const first=identity.currentFailures(s,loginName).length===0;identity.failure(s,loginName);if(first)identity.audit(s,{id:'anonymous',name:'Неизвестный'},'login_failed','auth','');return {status:401};
+   }
+   delete s.staffLoginFailures[identity.hash(loginName.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {status:200,user:identity.publicUser(u),token:identity.issue(s,u)};
+  });
+ }
  // Test-only cutover experiment: lock legacy writers before reading the source,
  // then commit the new copy and a write fence in one transaction. This is not a
  // deployable migration; operational backup and rollback remain separate work.
@@ -114,6 +134,6 @@ function openExperimentalStore(databaseUrl){
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,transactByToken,migrateLegacy,close:()=>pool.end()};
+ return {ready,create,transact,transactByToken,login,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};

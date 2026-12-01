@@ -30,6 +30,10 @@ function createServer(options={}) {
   // permits exercising the existing API against isolated experimental stores
   // without enabling organizations or changing the deployed storage path.
   const store=options.testStore||openTransactionStore(config), external=createExternalClient(callFetch), telegram=createTelegram(external,tg);
+  // Test-only injected organization router, never selected by environment or HTTP.
+  // Non-scoped integrations stay disabled in this mode until separately migrated.
+  const testOrganizations=options.testOrganizations||null;
+  if(testOrganizations&&!options.testStore)throw Error('experimental_store_required');
   const aiFetch=config.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
   const ai=createAI(config,aiFetch===callFetch?external:createExternalClient(aiFetch),aiFetch);
   const LEASE_MS=180000;
@@ -124,7 +128,7 @@ function createServer(options={}) {
     });
   }
   let processing=false,closed=false;
-  function schedule(){if(!closed)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди тестового ИИ')));}
+  function schedule(){if(!closed&&!testOrganizations)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди тестового ИИ')));}
   async function drain(){
     if(processing||closed)return;processing=true;
     try{while(!closed){const task=await claimJob();if(!task)break;if(task.skip)continue;if(task.notice){await deliver(task);continue;}const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);}}
@@ -136,9 +140,10 @@ function createServer(options={}) {
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
     const pathname=new URL(req.url,'http://localhost').pathname;
     try{
-      await store.ready;
+      await store.ready;if(testOrganizations)await testOrganizations.ready;
       if(req.method==='GET'&&files(req,res,pathname))return;
       if(req.method==='GET'&&pathname==='/health'){await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
+      if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname.startsWith('/api/telegram/')||pathname.startsWith('/api/assistant/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
       if(req.method==='POST'&&pathname==='/api/telegram/webhook'){
         if(hookSecret.length<24||!equal(req.headers['x-telegram-bot-api-secret-token'],hookSecret))return fail(res,403,'Недопустимый webhook');
         const u=await body(req);if(!Number.isSafeInteger(u.update_id))return fail(res,400,'Некорректный update_id');
@@ -175,14 +180,16 @@ function createServer(options={}) {
         });schedule();return json(res,result.status,result.data);
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
-      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured});}
+      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured});}
       if(req.method==='POST'&&pathname==='/api/auth/bootstrap'){
+        if(testOrganizations)return fail(res,403,'Первоначальная настройка недоступна в эксперименте.');
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const d=await body(req),problem=identity.credentials(d.login,d.name,d.password);if(problem)return fail(res,400,problem);
         if(admin.length<24||!equal(d.setupToken,admin))return fail(res,403,'Неверный ключ первоначальной настройки.');
         const secret=await identity.passwordHash(d.password),r=await store.transact(s=>identity.bootstrap(s,d,secret));return r.error?fail(res,r.status,r.error):json(res,200,{user:r.user,token:r.token});
       }
       if(req.method==='POST'&&pathname==='/api/auth/login'){
         const d=await body(req);if(typeof d.login!=='string'||!/^[a-zA-Z0-9_.-]{3,40}$/.test(d.login)||typeof d.password!=='string'||Buffer.byteLength(d.password)>512)return fail(res,400,'Проверьте логин и пароль.');
+        if(testOrganizations){const result=await testOrganizations.login(d.login,d.password);if(result.status===200)return json(res,200,{user:result.user,token:result.token});return fail(res,result.status,result.status===429?'Слишком много попыток. Подождите минуту.':'Неверный логин или пароль.');}
         const snapshot=await store.transact(s=>{identity.ensure(s);return {count:identity.currentFailures(s,d.login).length,user:Object.values(s.staffUsers).find(u=>u.login.toLowerCase()===d.login.toLowerCase())||null};});
         if(snapshot.count>=10)return fail(res,429,'Слишком много попыток. Подождите минуту.');
         const verified=await identity.passwordMatches(d.password,snapshot.user?.password||{salt:'00000000000000000000000000000000',hash:'0'.repeat(64)});
@@ -190,7 +197,9 @@ function createServer(options={}) {
         return r?json(res,200,r):fail(res,401,'Неверный логин или пароль.');
       }
       const token=(req.headers.authorization||'').replace(/^Bearer /,'');let actor;
-      const tx=fn=>store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');actor=u;return fn(s,u);});
+      const tx=fn=>testOrganizations
+        ?testOrganizations.transactByToken(token,(s,u)=>{actor=u;return fn(s,u);}).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
+        :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');actor=u;return fn(s,u);});
       await tx(()=>null);
       if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>identity.publicUser(u)));
       if(req.method==='POST'&&pathname==='/api/auth/logout'){await tx((s,u)=>{delete s.staffSessions[identity.hash(token)];identity.audit(s,u,'logout','auth','');});return json(res,200,{ok:true});}

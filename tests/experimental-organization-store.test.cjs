@@ -152,3 +152,31 @@ test('experimental PostgreSQL session routing uses server-side index and recheck
  await assert.rejects(pending,/unauthorized/);assert.equal(called,false);await assert.rejects(store.transactByToken(one.token,()=>{}),/unauthorized/);
  assert.equal(await store.transactByToken(two.token,s=>s.marker),'second-private');
 });
+
+test('single experimental server selects clinic from session, never from request headers',{skip:!url},async t=>{
+ const identity=require('../src/workflow/identity'),{createServer}=require('../src/app');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const backend=openExperimentalStore(url);await backend.ready;t.after(()=>backend.close());
+ const state=()=>({updates:[],conversations:{},sends:{},jobs:[]}),a=state(),b=state(),secret=await identity.passwordHash('test-password');
+ const aa=identity.bootstrap(a,{login:'managerA',name:'First'},secret),bb=identity.bootstrap(b,{login:'managerB',name:'Second'},secret);
+ await backend.create('first','Первая',a);await backend.create(other,'Вторая',b);
+ const scoped={ready:backend.ready,kind:'experimental-postgres',transact:fn=>backend.transact('first',fn),close:async()=>{}};
+ const app=createServer({testStore:scoped,testOrganizations:backend,env:{AI_AUTO_REPLY:'false',STAFF_PASSWORD_VAULT_KEY:'a'.repeat(64)}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const base='http://127.0.0.1:'+app.address().port;
+ async function req(path,{method='GET',token,data,headers={}}={}){const r=await fetch(base+path,{method,headers:{...headers,...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};}
+ const login=async(login,password='test-password')=>req('/api/auth/login',{method:'POST',data:{login,password}});
+ const la=await login('managerA'),lb=await login('managerB');assert.equal(la.status,200);assert.equal(lb.status,200);const ta=la.data.token,tb=lb.data.token;assert.equal(la.data.user.id,aa.user.id);assert.equal(lb.data.user.id,bb.user.id);
+ assert.equal((await login('managerA','bad-password')).status,401);assert.equal((await login('nobody','bad-password')).status,401);
+ const pA='p_'+'1'.repeat(32),pB='p_'+'2'.repeat(32),patient=name=>({name,phone:'1234567',stageNum:1,history:[]});
+ assert.equal((await req('/api/manual/patients/'+pA,{method:'PUT',token:ta,data:{expectedVersion:null,record:patient('Первая')}})).status,200);
+ assert.equal((await req('/api/manual/patients/'+pB,{method:'PUT',token:tb,data:{expectedVersion:null,record:patient('Вторая')}})).status,200);
+ const pretendOther={'x-organization-id':other,'x-clinic-id':other};
+ const viewA=await req('/api/manual?organization='+other,{token:ta,headers:pretendOther});assert.deepEqual(viewA.data.patients.map(p=>p.id),[pA]);
+ assert.deepEqual((await req('/api/manual?organization=first',{token:tb,headers:{'x-organization-id':'first'}})).data.patients.map(p=>p.id),[pB]);
+ assert.equal((await req('/api/manual/patients/'+pB,{method:'PUT',token:ta,headers:pretendOther,data:{expectedVersion:1,record:patient('Подмена')}})).status,409);
+ assert.equal((await req('/api/manage/staff/'+bb.user.id,{method:'DELETE',token:ta,data:{confirmed:true}})).status,404);
+ assert.equal((await req('/api/patients/search?q='+encodeURIComponent('Вторая'),{token:ta})).data.items.length,0);
+ assert.equal((await req('/api/telegram/webhook',{method:'POST',data:{update_id:5}})).status,503);assert.equal((await req('/api/assistant/command',{method:'POST',token:ta,data:{text:'Найди пациента'}})).status,503);
+ assert.equal((await req('/api/auth/bootstrap',{method:'POST',data:{login:'intruder',name:'x',password:'test-password',setupToken:'anything'}})).status,403);
+ assert.equal((await req('/api/auth/logout',{method:'POST',token:ta,data:{}})).status,200);assert.equal((await req('/api/auth/me',{token:ta})).status,401);assert.equal((await req('/api/auth/me',{token:tb})).data.id,bb.user.id);
+});
