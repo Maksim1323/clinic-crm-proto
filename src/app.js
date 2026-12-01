@@ -189,7 +189,7 @@ function createServer(options={}) {
         const result=await store.transact(state=>processTelegramUpdate(state,u));schedule();return json(res,result.status,result.data);
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
-      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured});}
+      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{})});}
       // The endpoint exists only in the explicitly injected local test mode.
       if(testOrganizations&&req.method==='POST'&&pathname==='/api/auth/register'){
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const result=await testOrganizations.register(await body(req));
