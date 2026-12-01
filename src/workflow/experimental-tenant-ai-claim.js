@@ -2,7 +2,7 @@
 // LOCAL TEST ONLY. Reservation primitives, not an AI worker. They do not call
 // providers, send messages, schedule work, or recover expired jobs.
 const crypto=require('node:crypto');
-const {context,riskyOutput}=require('./triage');
+const {context,shortContext,riskyOutput}=require('./triage');
 const settings=require('./ai-settings');
 const LEASE_MS=180000;
 const historyHash=c=>crypto.createHash('sha256').update(context(c)).digest('hex');
@@ -42,14 +42,31 @@ function openExperimentalTenantAiClaim(store){
    if(!current(s,task))return null;
    const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner);
    if(!Number.isSafeInteger(j.updateId)||j.updateId<0)return null;
-   const key='auto_'+j.updateId;if(Object.hasOwn(s.sends,key))return null;
+   const key='auto_'+String(j.updateId).padStart(20,'0');if(Object.hasOwn(s.sends,key))return null;
    // A pending send blocks reconnect. No actual network transmission happens
    // in this experiment; an uncertain result must never be retried blindly.
    j.stage='sending';j.leaseUntil=Date.now()+LEASE_MS;
-   s.sends[key]={chatId:j.chatId,status:'pending',at:new Date().toISOString(),kind:'experimental_auto',jobId:j.id,owner:j.owner,botRevision:j.botRevision,botRoute:j.botRoute};
-   return {organizationId:task.organizationId,chatId:j.chatId,jobId:j.id,key,botRevision:j.botRevision,botRoute:j.botRoute,text:text.trim()};
+   s.sends[key]={chatId:j.chatId,status:'pending',at:new Date().toISOString(),kind:'experimental_auto',jobId:j.id,owner:j.owner,botRevision:j.botRevision,botRoute:j.botRoute,textHash:crypto.createHash('sha256').update(text.trim()).digest('hex')};
+   return {organizationId:task.organizationId,chatId:j.chatId,jobId:j.id,owner:j.owner,key,botRevision:j.botRevision,botRoute:j.botRoute,text:text.trim()};
   });}catch(e){if(e.message==='bot_changed'||e.message==='organization_not_found'||e.message==='invalid_bot')return null;throw e;}
  }
- return {claim,isCurrent,reserve};
+ // A network caller would invoke this only after recording a pending send. The
+ // result must not be inferred from timeout: unknown means possible delivery.
+ async function finish(reservation,result){
+  if(!reservation||typeof reservation.organizationId!=='string'||typeof reservation.key!=='string'||typeof reservation.text!=='string'||!result||!['sent','failed','unknown'].includes(result.status)||(result.status==='sent'&&(!Number.isSafeInteger(result.messageId)||result.messageId<1)))throw Error('invalid_send_result');
+  return store.transact(reservation.organizationId,s=>{
+   const entry=s.sends[reservation.key],j=s.jobs.find(x=>x.id===reservation.jobId&&x.owner===entry?.owner),c=s.conversations[reservation.chatId];
+   const digest=crypto.createHash('sha256').update(reservation.text).digest('hex');
+   if(!entry||entry.kind!=='experimental_auto'||entry.status!=='pending'||entry.owner!==reservation.owner||entry.jobId!==reservation.jobId||entry.chatId!==reservation.chatId||entry.botRevision!==reservation.botRevision||entry.botRoute!==reservation.botRoute||entry.textHash!==digest||!j||j.stage!=='sending'||!c||!Array.isArray(c.messages))return false;
+   entry.status=result.status;entry.finishedAt=new Date().toISOString();j.stage='done';
+   if(result.status==='sent')c.messages.push({id:String(result.messageId),direction:'out',author:'ai',text:reservation.text,at:entry.finishedAt});
+   else if(c.mode!=='assigned'){
+    c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;c.waitingPaused=true;
+    c.handoff={reason:result.status==='unknown'?'Результат отправки неизвестен — проверьте Telegram':'Telegram не подтвердил отправку ответа',summary:shortContext(c),at:entry.finishedAt};
+   }
+   return true;
+  });
+ }
+ return {claim,isCurrent,reserve,finish};
 }
 module.exports={openExperimentalTenantAiClaim};

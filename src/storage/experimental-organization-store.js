@@ -156,8 +156,16 @@ function openExperimentalStore(databaseUrl){
     const state=row.payload;preview(state);
     const precise=await c.query('SELECT payload=$2::jsonb AS same FROM crm_org_experiment.organizations WHERE id=$1',[row.id,JSON.stringify(state)]);if(!precise.rows[0]?.same)throw Error('roundtrip_mismatch');
     let changed=false;
-    for(const entry of Object.values(state.sends))if(entry?.status==='pending'&&entry.kind==='experimental_manual'){
-     entry.status='unknown';entry.recoveredAt=new Date().toISOString();identity.audit(state,{id:'system',name:'Система'},'experimental_send_recovery','conversation',entry.chatId||'');recovered++;changed=true;
+    for(const entry of Object.values(state.sends))if(entry?.status==='pending'&&['experimental_manual','experimental_auto'].includes(entry.kind)){
+     entry.status='unknown';entry.recoveredAt=new Date().toISOString();
+     if(entry.kind==='experimental_auto'){
+      const job=state.jobs.find(j=>j.id===entry.jobId&&j.owner===entry.owner&&j.stage==='sending');if(job)job.stage='done';
+      const conversation=state.conversations[entry.chatId];if(conversation&&conversation.mode!=='assigned'){
+       conversation.mode='waiting';conversation.modeVersion=(conversation.modeVersion||0)+1;conversation.waitingPaused=true;
+       conversation.handoff={reason:'Результат отправки неизвестен — проверьте Telegram',summary:require('../workflow/triage').shortContext(conversation),at:entry.recoveredAt};
+      }
+     }
+     identity.audit(state,{id:'system',name:'Система'},'experimental_send_recovery','conversation',entry.chatId||'');recovered++;changed=true;
     }
     if(changed){const saved=await c.query('UPDATE crm_org_experiment.organizations SET payload=$2::jsonb,revision=revision+1 WHERE id=$1 RETURNING payload',[row.id,JSON.stringify(state)]);if(!isDeepStrictEqual(saved.rows[0].payload,state))throw Error('roundtrip_mismatch');await syncIndexes(c,row.id,state);}
    }

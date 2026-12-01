@@ -325,12 +325,12 @@ function createServer(options={}) {
         const result=await telegram.setWebhook(baseUrl+'/api/telegram/webhook',hookSecret);return result.ok?json(res,200,{ok:true}):fail(res,502,'Telegram не подтвердил установку webhook.');
       }
       if(testOrganizations&&testBots&&req.method==='GET'&&pathname==='/api/telegram/uncertain-sends'){
-        const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const items=Object.entries(s.sends).filter(([,x])=>x?.kind==='experimental_manual'&&(['pending','unknown'].includes(x.status))&&!x.reviewedAt).map(([requestId,x])=>({requestId,chatId:x.chatId,status:x.status,at:x.at})).slice(0,100);return response(200,{items});});return json(res,r.status,r.data);
+        const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const items=Object.entries(s.sends).filter(([,x])=>['experimental_manual','experimental_auto'].includes(x?.kind)&&(['pending','unknown'].includes(x.status))&&!x.reviewedAt).map(([requestId,x])=>({requestId,chatId:x.chatId,status:x.status,at:x.at})).slice(0,100);return response(200,{items});});return json(res,r.status,r.data);
       }
       const reviewSend=testOrganizations&&testBots&&pathname.match(/^\/api\/telegram\/uncertain-sends\/([a-zA-Z0-9_-]{16,100})\/review$/);
       if(reviewSend&&req.method==='POST'){
         const d=await body(req);if(d?.reviewed!==true)return fail(res,400,'Сначала проверьте отправку в Telegram.');
-        const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const item=s.sends[reviewSend[1]];if(!item||item.kind!=='experimental_manual'||item.status!=='unknown')return error(404,'Неизвестная отправка не найдена.');if(!item.reviewedAt){item.reviewedAt=new Date().toISOString();item.reviewedBy=u.id;identity.audit(s,u,'experimental_send_reviewed','conversation',item.chatId||'');}return response(200,{ok:true});});return json(res,r.status,r.data);
+        const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const item=s.sends[reviewSend[1]];if(!item||!['experimental_manual','experimental_auto'].includes(item.kind)||item.status!=='unknown')return error(404,'Неизвестная отправка не найдена.');if(!item.reviewedAt){item.reviewedAt=new Date().toISOString();item.reviewedBy=u.id;identity.audit(s,u,'experimental_send_reviewed','conversation',item.chatId||'');}return response(200,{ok:true});});return json(res,r.status,r.data);
       }
       if(req.method==='GET'&&pathname==='/api/telegram/conversations'){
         const result=await tx(state=>Object.values(state.conversations).map(c=>({id:c.id,name:c.name,mode:initial(c).mode,reason:c.handoff?.reason||'',latest:c.messages.at(-1)?.at||null,preview:c.messages.at(-1)?.text||''})).sort((a,b)=>String(b.latest).localeCompare(String(a.latest))));return json(res,200,{items:result});

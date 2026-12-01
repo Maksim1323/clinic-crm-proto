@@ -405,9 +405,41 @@ test('experimental AI send reservation is atomic, clinic scoped and fenced again
  await assert.rejects(queue.reserve(ta,'Здравствуйте'),/forced_reserve_failure/);await pool.query('DROP TRIGGER fail_reserve ON crm_org_experiment.organizations');
  assert.deepEqual(await store.transact('first',s=>({stage:s.jobs[0].stage,sends:s.sends})),{stage:'generating',sends:{}});
  const race=await Promise.all([queue.reserve(ta,'Ответ первой'),queue.reserve(ta,'Ответ первой')]);assert.equal(race.filter(Boolean).length,1);
- const rb=await queue.reserve(tb,'Ответ второй');assert.equal(rb.key,'auto_10');assert.equal(race.find(Boolean).key,'auto_10');
+ const rb=await queue.reserve(tb,'Ответ второй');assert.equal(rb.key,'auto_00000000000000000010');assert.equal(race.find(Boolean).key,'auto_00000000000000000010');
  const sa=await store.transact('first',s=>structuredClone(s)),sb=await store.transact(other,s=>structuredClone(s));
- assert.equal(sa.sends.auto_10.status,'pending');assert.equal(sb.sends.auto_10.status,'pending');assert.equal(sa.sends.auto_10.botRoute,a.route);assert.equal(sb.sends.auto_10.botRoute,b.route);assert.equal(sa.jobs[0].stage,'sending');assert.equal(sb.jobs[0].stage,'sending');
+ assert.equal(sa.sends[rb.key].status,'pending');assert.equal(sb.sends[rb.key].status,'pending');assert.equal(sa.sends[rb.key].botRoute,a.route);assert.equal(sb.sends[rb.key].botRoute,b.route);assert.equal(sa.jobs[0].stage,'sending');assert.equal(sb.jobs[0].stage,'sending');
  await assert.rejects(bots.connect('first','123456:'+'c'.repeat(35)),/bot_send_pending/);await assert.rejects(bots.connect(other,'654321:'+'d'.repeat(35)),/bot_send_pending/);
  assert.equal(await queue.reserve(ta,'повтор'),null);assert.equal(sa.conversations['42'].messages.length,1);assert.equal(sb.conversations['42'].messages.length,1);
+});
+
+test('experimental AI send outcome and offline recovery preserve uncertain results per clinic',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),identity=require('../src/workflow/identity'),{createServer}=require('../src/app'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry'),{openExperimentalTenantAiClaim}=require('../src/workflow/experimental-tenant-ai-claim');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());
+ const state=text=>({updates:[],conversations:{'42':{id:'42',mode:'ai',modeVersion:1,messages:[{id:'1',direction:'in',text}]}},sends:{},jobs:[{id:'job_10',updateId:10,chatId:'42',settingsVersion:0,stage:'queued'}]});
+ const a=state('первая'),b=state('вторая'),secret=await identity.passwordHash('test-password'),ua=identity.bootstrap(a,{login:'first_manager',name:'Первый'},secret),ub=identity.bootstrap(b,{login:'second_manager',name:'Второй'},secret);
+ await store.create('first','Первая',a);await store.create(other,'Вторая',b);
+ const bots=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify:async token=>({id:Number(token.split(':')[0]),is_bot:true})});await bots.ready;t.after(()=>bots.close());await bots.connect('first','123456:'+'a'.repeat(35));await bots.connect(other,'654321:'+'b'.repeat(35));
+ const queue=openExperimentalTenantAiClaim(store),ca=await bots.credentials('first'),cb=await bots.credentials(other),ra=await queue.reserve(await queue.claim('first',ca),'Ответ первой'),rb=await queue.reserve(await queue.claim(other,cb),'Ответ второй');
+ assert.equal(await queue.finish({...ra,text:'изменённый'}, {status:'sent',messageId:100}),false);
+ assert.equal(await queue.finish({...ra,organizationId:other},{status:'sent',messageId:100}),false);
+ await assert.rejects(queue.finish(ra,{status:'sent',messageId:0}),/invalid_send_result/);
+ const completed=await Promise.all([queue.finish(ra,{status:'sent',messageId:100}),queue.finish(ra,{status:'sent',messageId:100})]);assert.deepEqual(completed.sort(),[false,true]);
+ assert.deepEqual(await store.transact('first',s=>s.conversations['42'].messages.map(m=>m.text)),['первая','Ответ первой']);assert.deepEqual(await store.transact(other,s=>s.conversations['42'].messages.map(m=>m.text)),['вторая']);
+ // Simulate crash before the second completion. This operation is safe only
+ // after all actual senders are stopped; no HTTP server is running here.
+ await assert.rejects(store.recoverAfterTestShutdown(''),/test_shutdown_confirmation_required/);
+ assert.deepEqual(await store.recoverAfterTestShutdown('ALL_TEST_INSTANCES_STOPPED'),{recovered:1});assert.deepEqual(await store.recoverAfterTestShutdown('ALL_TEST_INSTANCES_STOPPED'),{recovered:0});
+ assert.equal(await queue.finish(rb,{status:'sent',messageId:101}),false);const after=await store.transact(other,s=>structuredClone(s));
+ assert.equal(after.sends[rb.key].status,'unknown');assert.equal(after.jobs[0].stage,'done');assert.equal(after.conversations['42'].waitingPaused,true);assert.equal(after.conversations['42'].messages.length,1);
+ await assert.rejects(bots.connect(other,'654321:'+'c'.repeat(35)),/bot_send_pending/);
+ const scoped={ready:store.ready,kind:'experimental-postgres',transact:fn=>store.transact('first',fn),close:async()=>{}};const app=createServer({testStore:scoped,testOrganizations:store,testBots:bots,env:{AI_AUTO_REPLY:'false'}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));
+ const base='http://127.0.0.1:'+app.address().port,path='/api/telegram/uncertain-sends';async function req(token,suffix='',method='GET'){const r=await fetch(base+path+suffix,{method,headers:{authorization:'Bearer '+token,...(method==='POST'?{'content-type':'application/json'}:{})},...(method==='POST'?{body:JSON.stringify({reviewed:true})}:{})});return {status:r.status,data:await r.json()};}
+ assert.deepEqual((await req(ua.token)).data.items,[]);assert.equal((await req(ub.token)).data.items[0].requestId,rb.key);assert.equal((await req(ua.token,'/'+rb.key+'/review','POST')).status,404);assert.equal((await req(ub.token,'/'+rb.key+'/review','POST')).status,200);
+ assert.equal((await store.transact(other,s=>s.sends[rb.key].status)),'unknown');await bots.connect(other,'654321:'+'c'.repeat(35));
+ // A definite failure also stops automatic replies; it is not recorded as sent.
+ await store.transact('first',s=>{s.jobs.push({id:'job_11',updateId:11,chatId:'42',settingsVersion:0,stage:'queued'});});const rf=await queue.reserve(await queue.claim('first',ca),'Не доставлено');assert.equal(await queue.finish(rf,{status:'failed'}),true);
+ const failed=await store.transact('first',s=>structuredClone(s));assert.equal(failed.sends[rf.key].status,'failed');assert.equal(failed.conversations['42'].waitingPaused,true);assert.equal(failed.conversations['42'].messages.some(m=>m.text==='Не доставлено'),false);
+ await store.transact('first',s=>{s.conversations['42'].mode='ai';delete s.conversations['42'].waitingPaused;s.jobs.push({id:'job_12',updateId:12,chatId:'42',settingsVersion:0,stage:'queued'});});const ru=await queue.reserve(await queue.claim('first',ca),'Неизвестно');assert.equal(await queue.finish(ru,{status:'unknown'}),true);assert.equal(await queue.finish(ru,{status:'sent',messageId:102}),false);
+ assert.equal((await req(ua.token)).data.items[0].requestId,ru.key);await assert.rejects(bots.connect('first','123456:'+'c'.repeat(35)),/bot_send_pending/);assert.equal((await req(ua.token,'/'+ru.key+'/review','POST')).status,200);await bots.connect('first','123456:'+'c'.repeat(35));
 });
