@@ -11,7 +11,7 @@ test('isolated PostgreSQL: two organization states survive restarts, concurrent 
  // Guard is evaluated before any connection; tests only drop the experimental
  // schema in the fixed, local, dedicated crm_org_test database.
  const store=openExperimentalStore(url);await store.ready;const pool=new Pool({connectionString:url});t.after(async()=>{await store.close();await pool.end();});
- await pool.query('DROP SCHEMA crm_org_experiment CASCADE');await pool.query('CREATE SCHEMA crm_org_experiment');await pool.query('CREATE TABLE crm_org_experiment.organizations (id text PRIMARY KEY,name text NOT NULL,payload jsonb NOT NULL,revision bigint NOT NULL DEFAULT 0)');
+ await pool.query('TRUNCATE crm_org_experiment.organizations,crm_org_experiment.migration CASCADE');
  const one=sample(),copy=structuredClone(one);await store.create('first','Первая',one);assert.deepEqual(one,copy);
  const two={updates:[123],conversations:{'42':{messages:[{text:'второй бот'}]}},sends:{},jobs:[],manualPatients:{same:{name:'two'}},counter:0};await store.create(other,'Вторая',two);
  await assert.rejects(store.create('first','Повтор',two),/duplicate key/);
@@ -124,4 +124,31 @@ test('experimental server seam: real CRM APIs and Telegram stay within two scope
  assert.equal(seen.length,2);assert.match(seen[0].url,/bot-first-token\/sendMessage$/);assert.equal(seen[0].body.text,'ответ первая');assert.match(seen[1].url,/bot-second-token\/sendMessage$/);assert.equal(seen[1].body.text,'ответ вторая');
  const auditA=await req(a,'/api/manage/audit',{token:ta}),auditB=await req(b,'/api/manage/audit',{token:tb});assert(auditA.data.items.every(e=>e.actorId!==bb.data.user.id));assert(auditB.data.items.every(e=>e.actorId!==aa.data.user.id));
  assert.equal((await req(a,'/api/auth/logout',{method:'POST',token:ta,data:{}})).status,200);assert.equal((await req(a,'/api/auth/me',{token:ta})).status,401);assert.equal((await req(b,'/api/auth/me',{token:tb})).status,200);
+});
+
+test('experimental PostgreSQL session routing uses server-side index and rechecks revocation under lock',{skip:!url},async t=>{
+ const identity=require('../src/workflow/identity');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url,max:5});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const store=openExperimentalStore(url);await store.ready;t.after(async()=>{await store.close();await pool.end();});
+ const secret=await identity.passwordHash('password-test'),state=()=>({updates:[],conversations:{},sends:{},jobs:[]});const a=state(),b=state();
+ const one=identity.bootstrap(a,{login:'firstuser',name:'First'},secret),two=identity.bootstrap(b,{login:'seconduser',name:'Second'},secret);
+ a.marker='first-private';b.marker='second-private';await store.create('first','First',a);await store.create(other,'Second',b);
+ assert.equal(await store.transactByToken(one.token,(s,u)=>s.marker+':'+u.login),'first-private:firstuser');
+ assert.equal(await store.transactByToken(two.token,(s,u)=>s.marker+':'+u.login),'second-private:seconduser');
+ await assert.rejects(store.transactByToken('not-a-session',()=>{}),/unauthorized/);
+ // A login registered in another clinic must not be claimable, irrespective of case.
+ await assert.rejects(store.transact(other,s=>{identity.create(s,{login:'FIRSTUSER',name:'Duplicate',role:'administrator',secret},s.staffUsers[two.user.id]);}),/duplicate key/);
+ assert.equal((await store.transact(other,s=>Object.keys(s.staffUsers))).length,1);
+ // Hash collisions across clinics abort the whole mutation, rather than routing ambiguously.
+ const hash=identity.hash(one.token);
+ await assert.rejects(store.transact(other,s=>{s.staffSessions[hash]={userId:two.user.id,expiresAt:Date.now()+60000};}),/duplicate key/);
+ assert.equal(await store.transactByToken(one.token,s=>s.marker),'first-private');
+ // Hold the clinic row while a request resolves the index, then revoke before
+ // releasing it. The waiting request must recheck and never call its callback.
+ const c=await pool.connect();await c.query('BEGIN');const locked=await c.query("SELECT payload FROM crm_org_experiment.organizations WHERE id='first' FOR UPDATE");
+ let called=false;const pending=store.transactByToken(one.token,()=>{called=true;return 'unsafe';});pending.catch(()=>{});
+ await new Promise(r=>setTimeout(r,80));const changed=locked.rows[0].payload;identity.revoke(changed,one.user.id);
+ await c.query("UPDATE crm_org_experiment.organizations SET payload=$1::jsonb WHERE id='first'",[JSON.stringify(changed)]);await c.query('DELETE FROM crm_org_experiment.sessions WHERE token_hash=$1',[hash]);await c.query('COMMIT');c.release();
+ await assert.rejects(pending,/unauthorized/);assert.equal(called,false);await assert.rejects(store.transactByToken(one.token,()=>{}),/unauthorized/);
+ assert.equal(await store.transactByToken(two.token,s=>s.marker),'second-private');
 });

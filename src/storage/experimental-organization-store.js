@@ -5,6 +5,7 @@ const {Pool}=require('pg');
 const {isDeepStrictEqual}=require('node:util');
 const {preview}=require('./tenant-migration-preview');
 const relational=require('./relational-state');
+const identity=require('../workflow/identity');
 const ID=/^(?:first|org_[a-f0-9]{32})$/;
 function openExperimentalStore(databaseUrl){
  let url;try{url=new URL(databaseUrl);}catch(_){throw Error('experimental_database_only');}
@@ -17,8 +18,25 @@ function openExperimentalStore(databaseUrl){
    await c.query('CREATE SCHEMA IF NOT EXISTS crm_org_experiment');
    await c.query('CREATE TABLE IF NOT EXISTS crm_org_experiment.organizations (id text PRIMARY KEY,name text NOT NULL,payload jsonb NOT NULL,revision bigint NOT NULL DEFAULT 0)');
    await c.query('CREATE TABLE IF NOT EXISTS crm_org_experiment.migration (id integer PRIMARY KEY CHECK(id=1),source_hash text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())');
+   await c.query('CREATE TABLE IF NOT EXISTS crm_org_experiment.logins (login text PRIMARY KEY,organization_id text NOT NULL REFERENCES crm_org_experiment.organizations(id),user_id text NOT NULL, UNIQUE(organization_id,user_id))');
+   await c.query('CREATE TABLE IF NOT EXISTS crm_org_experiment.sessions (token_hash text PRIMARY KEY,organization_id text NOT NULL REFERENCES crm_org_experiment.organizations(id),user_id text NOT NULL)');
   }finally{c.release();}
  })();
+ // Rebuild only the changed clinic's lookup records inside the same transaction.
+ // Global unique constraints make duplicate logins or session hashes fail closed.
+ async function syncIndexes(c,id,state){
+  await c.query('DELETE FROM crm_org_experiment.sessions WHERE organization_id=$1',[id]);
+  await c.query('DELETE FROM crm_org_experiment.logins WHERE organization_id=$1',[id]);
+  for(const [uid,u] of Object.entries(state.staffUsers||{}).sort((a,b)=>a[0].localeCompare(b[0]))){
+   if(!u||typeof u.login!=='string'||!/^[a-zA-Z0-9_.-]{3,40}$/.test(u.login))throw Error('invalid_login_index');
+   await c.query('INSERT INTO crm_org_experiment.logins(login,organization_id,user_id) VALUES($1,$2,$3)',[u.login.toLowerCase(),id,uid]);
+  }
+  for(const [hash,session] of Object.entries(state.staffSessions||{}).sort((a,b)=>a[0].localeCompare(b[0]))){
+   // Expired/legacy invalid sessions are preserved in the payload but not usable.
+   if(!/^[a-f0-9]{64}$/.test(hash)||typeof session?.userId!=='string'||!state.staffUsers?.[session.userId])continue;
+   await c.query('INSERT INTO crm_org_experiment.sessions(token_hash,organization_id,user_id) VALUES($1,$2,$3)',[hash,id,session.userId]);
+  }
+ }
  async function create(id,name,source){
   await ready;
   if(!ID.test(id)||typeof name!=='string'||!name.trim()||name.length>120)throw Error('invalid_organization');
@@ -27,6 +45,7 @@ function openExperimentalStore(databaseUrl){
    await c.query('BEGIN');
    const r=await c.query('INSERT INTO crm_org_experiment.organizations(id,name,payload) VALUES($1,$2,$3::jsonb) RETURNING payload',[id,name.trim(),JSON.stringify(candidate)]);
    if(!isDeepStrictEqual(candidate,r.rows[0].payload))throw Error('roundtrip_mismatch');
+   await syncIndexes(c,id,candidate);
    await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
@@ -42,8 +61,22 @@ function openExperimentalStore(databaseUrl){
    const value=fn(state);if(value&&typeof value.then==='function')throw Error('async_transaction_forbidden');
    preview(state);const out=await c.query('UPDATE crm_org_experiment.organizations SET payload=$2::jsonb,revision=revision+1 WHERE id=$1 RETURNING payload',[id,JSON.stringify(state)]);
    if(!isDeepStrictEqual(state,out.rows[0].payload))throw Error('roundtrip_mismatch');
+   await syncIndexes(c,id,state);
    await c.query('COMMIT');return value;
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+ }
+ // The organization is resolved only from a server-maintained session index.
+ // Recheck the user and token inside the locked organization transaction so a
+ // concurrent logout or password change cannot leave a usable stale lookup.
+ async function transactByToken(token,fn){
+  await ready;if(typeof token!=='string'||!/^[a-zA-Z0-9_-]{43}$/.test(token)||typeof fn!=='function')throw Error('unauthorized');
+  const r=await pool.query('SELECT organization_id,user_id FROM crm_org_experiment.sessions WHERE token_hash=$1',[identity.hash(token)]);
+  if(r.rowCount!==1)throw Error('unauthorized');
+  return transact(r.rows[0].organization_id,state=>{
+   const user=identity.resolve(state,token);
+   if(!user||user.id!==r.rows[0].user_id)throw Error('unauthorized');
+   return fn(state,user);
+  });
  }
  // Test-only cutover experiment: lock legacy writers before reading the source,
  // then commit the new copy and a write fence in one transaction. This is not a
@@ -74,12 +107,13 @@ function openExperimentalStore(databaseUrl){
    if(!precise.rows[0]?.same)throw Error('roundtrip_mismatch');
    const inserted=await c.query("INSERT INTO crm_org_experiment.organizations(id,name,payload) VALUES('first','Первая клиника',$1::jsonb) RETURNING payload",[JSON.stringify(candidate)]);
    if(!isDeepStrictEqual(inserted.rows[0].payload,source))throw Error('roundtrip_mismatch');
+   await syncIndexes(c,'first',candidate);
    await c.query("CREATE FUNCTION crm_org_experiment.block_legacy_writes() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'legacy_write_blocked'; END $$");
    await c.query('CREATE TRIGGER crm_org_experiment_legacy_fence BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON clinic_state FOR EACH STATEMENT EXECUTE FUNCTION crm_org_experiment.block_legacy_writes()');
    await c.query('INSERT INTO crm_org_experiment.migration(id,source_hash) VALUES(1,$1)',[legacy.rows[0].hash]);
    await c.query('COMMIT');return {status:'migrated'};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
- return {ready,create,transact,migrateLegacy,close:()=>pool.end()};
+ return {ready,create,transact,transactByToken,migrateLegacy,close:()=>pool.end()};
 }
 module.exports={openExperimentalStore};
