@@ -1,0 +1,57 @@
+'use strict';
+// Local-only experiment. No HTTP endpoints, webhooks, network calls or production
+// configuration use this module. Authorization must be enforced by the caller.
+const crypto=require('node:crypto');
+const {Pool}=require('pg');
+const {openExperimentalStore}=require('./experimental-organization-store');
+const ID=/^(?:first|org_[a-f0-9]{32})$/;
+const TOKEN=/^([0-9]{5,15}):[a-zA-Z0-9_-]{20,128}$/;
+const digest=x=>crypto.createHash('sha256').update(x).digest('hex');
+function seal(key,org,bot,revision,kind,value){
+ const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from(JSON.stringify([org,bot,revision,kind])));
+ const data=Buffer.concat([cipher.update(value,'utf8'),cipher.final()]);return {v:1,iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:data.toString('base64')};
+}
+function unseal(key,org,bot,revision,kind,box){
+ try{if(!box||box.v!==1)throw Error();const iv=Buffer.from(box.iv,'base64'),tag=Buffer.from(box.tag,'base64');if(iv.length!==12||tag.length!==16)throw Error();const c=crypto.createDecipheriv('aes-256-gcm',key,iv);c.setAAD(Buffer.from(JSON.stringify([org,bot,revision,kind])));c.setAuthTag(tag);return Buffer.concat([c.update(Buffer.from(box.data,'base64')),c.final()]).toString('utf8');}catch(_){throw Error('bot_credentials_unavailable');}
+}
+function openExperimentalBots({databaseUrl,key,verify}){
+ if(!Buffer.isBuffer(key)||key.length!==32||typeof verify!=='function')throw Error('invalid_test_configuration');
+ // Reuse the hard local-address/database-name guard before opening our pool.
+ const guard=openExperimentalStore(databaseUrl),pool=new Pool({connectionString:databaseUrl,max:4,connectionTimeoutMillis:10000});
+ const ready=(async()=>{await guard.ready;await pool.query(`CREATE TABLE IF NOT EXISTS crm_org_experiment.bots (
+  organization_id text PRIMARY KEY REFERENCES crm_org_experiment.organizations(id),
+  bot_id text UNIQUE NOT NULL, route_id text UNIQUE NOT NULL, secret_hash text UNIQUE NOT NULL,
+  revision integer NOT NULL CHECK(revision>0), token_box jsonb NOT NULL, secret_box jsonb NOT NULL)`);})();
+ async function connect(orgId,token){
+  await ready;if(!ID.test(orgId)||typeof token!=='string')throw Error('invalid_bot');const match=TOKEN.exec(token);if(!match)throw Error('invalid_bot');
+  let info;try{info=await verify(token);}catch(_){throw Error('bot_verification_failed');}
+  if(!info||info.is_bot!==true||String(info.id)!==match[1])throw Error('bot_verification_failed');
+  const c=await pool.connect();try{
+   await c.query('BEGIN');const org=await c.query('SELECT 1 FROM crm_org_experiment.organizations WHERE id=$1 FOR UPDATE',[orgId]);if(org.rowCount!==1)throw Error('organization_not_found');
+   const existing=await c.query('SELECT bot_id,revision,token_box,secret_box FROM crm_org_experiment.bots WHERE organization_id=$1 FOR UPDATE',[orgId]);
+   if(existing.rowCount){const row=existing.rows[0];unseal(key,orgId,row.bot_id,row.revision,'token',row.token_box);unseal(key,orgId,row.bot_id,row.revision,'secret',row.secret_box);}
+   const revision=(existing.rows[0]?.revision||0)+1,route=crypto.randomBytes(24).toString('base64url'),secret=crypto.randomBytes(32).toString('base64url');
+   const tokenBox=seal(key,orgId,match[1],revision,'token',token),secretBox=seal(key,orgId,match[1],revision,'secret',secret);
+   await c.query(`INSERT INTO crm_org_experiment.bots(organization_id,bot_id,route_id,secret_hash,revision,token_box,secret_box)
+    VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb) ON CONFLICT (organization_id) DO UPDATE SET bot_id=EXCLUDED.bot_id,route_id=EXCLUDED.route_id,secret_hash=EXCLUDED.secret_hash,revision=EXCLUDED.revision,token_box=EXCLUDED.token_box,secret_box=EXCLUDED.secret_box`,[orgId,match[1],route,digest(secret),revision,JSON.stringify(tokenBox),JSON.stringify(secretBox)]);
+   await c.query('COMMIT');return {route,secret,revision};
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});if(e.code==='23505')throw Error('bot_already_connected');throw e;}finally{c.release();}
+ }
+ async function route(routeId,secret){
+  await ready;if(typeof routeId!=='string'||!/^[a-zA-Z0-9_-]{32}$/.test(routeId)||typeof secret!=='string'||!/^[a-zA-Z0-9_-]{43}$/.test(secret))return null;
+  const r=await pool.query('SELECT organization_id,bot_id,revision,secret_hash,secret_box FROM crm_org_experiment.bots WHERE route_id=$1',[routeId]);if(r.rowCount!==1)return null;
+  const x=r.rows[0],expected=Buffer.from(x.secret_hash,'hex'),actual=Buffer.from(digest(secret),'hex');if(expected.length!==actual.length||!crypto.timingSafeEqual(expected,actual))return null;
+  const stored=unseal(key,x.organization_id,x.bot_id,x.revision,'secret',x.secret_box),a=Buffer.from(stored),b=Buffer.from(secret);
+  if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return null;
+  // Lookup is NOT an authorization to commit a webhook update: reconnects can
+  // race this read. A future handler must recheck the revision under lock.
+  return {organizationId:x.organization_id,botId:x.bot_id,revision:x.revision};
+ }
+ // Internal operation only. Never send these credentials to an API client.
+ async function credentials(orgId){
+  await ready;if(!ID.test(orgId))throw Error('invalid_bot');const r=await pool.query('SELECT * FROM crm_org_experiment.bots WHERE organization_id=$1',[orgId]);if(r.rowCount!==1)return null;
+  const row=r.rows[0];return {token:unseal(key,orgId,row.bot_id,row.revision,'token',row.token_box),secret:unseal(key,orgId,row.bot_id,row.revision,'secret',row.secret_box),route:row.route_id,revision:row.revision};
+ }
+ return {ready,connect,route,credentials,close:async()=>{await pool.end();await guard.close();}};
+}
+module.exports={openExperimentalBots};

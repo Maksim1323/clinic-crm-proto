@@ -239,3 +239,26 @@ test('single experimental server isolates assistant contexts and proposals acros
  pause=true;started=new Promise(r=>{entered=r;});pending=command(ua.token,'Кратко перескажи переписку');await started;
  await backend.transact('first',s=>{s.conversations['42'].messages.push({id:'2',direction:'in',text:'FIRST_NEW'});});release();assert.equal((await pending).status,409);
 });
+
+test('local experiment: encrypted bot credentials, unique bot ownership and secret-bound routing',{skip:!url},async t=>{
+ const crypto=require('node:crypto'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');
+ const backend=openExperimentalStore(url);await backend.ready;t.after(async()=>{await backend.close();await pool.end();});const empty=()=>({updates:[],conversations:{},sends:{},jobs:[]});await backend.create('first','Первая',empty());await backend.create(other,'Вторая',empty());
+ const key=crypto.randomBytes(32),verify=async token=>({id:Number(token.split(':')[0]),is_bot:true});
+ const bots=openExperimentalBots({databaseUrl:url,key,verify});await bots.ready;t.after(()=>bots.close());
+ const tokenA='123456:'+ 'a'.repeat(35),tokenB='654321:'+ 'b'.repeat(35);const first=await bots.connect('first',tokenA),second=await bots.connect(other,tokenB);
+ assert.deepEqual(await bots.route(first.route,first.secret),{organizationId:'first',botId:'123456',revision:1});assert.deepEqual(await bots.route(second.route,second.secret),{organizationId:other,botId:'654321',revision:1});
+ assert.equal(await bots.route(first.route,second.secret),null);assert.equal(await bots.route(second.route,first.secret),null);assert.equal(await bots.route('not-a-route',first.secret),null);
+ const rows=(await pool.query('SELECT * FROM crm_org_experiment.bots')).rows,serialized=JSON.stringify(rows);for(const secret of [tokenA,tokenB,first.secret,second.secret])assert.equal(serialized.includes(secret),false);
+ const creds=await bots.credentials('first');assert.equal(creds.token,tokenA);assert.equal(creds.secret,first.secret);
+ await assert.rejects(bots.connect(other,tokenA),/bot_already_connected/);assert.equal((await bots.credentials(other)).token,tokenB);
+ const wrong=openExperimentalBots({databaseUrl:url,key:crypto.randomBytes(32),verify});await wrong.ready;t.after(()=>wrong.close());
+ await assert.rejects(wrong.credentials('first'),/bot_credentials_unavailable/);await assert.rejects(wrong.route(first.route,first.secret),/bot_credentials_unavailable/);await assert.rejects(wrong.connect('first',tokenA),/bot_credentials_unavailable/);assert.equal((await bots.credentials('first')).token,tokenA);
+ const newToken='123456:'+'c'.repeat(35),rotated=await bots.connect('first',newToken);assert.equal(rotated.revision,2);assert.equal(await bots.route(first.route,first.secret),null);assert.equal((await bots.route(rotated.route,rotated.secret)).organizationId,'first');assert.equal((await bots.credentials('first')).token,newToken);
+ const invalid=openExperimentalBots({databaseUrl:url,key,verify:async()=>({id:999999,is_bot:true})});await invalid.ready;t.after(()=>invalid.close());await assert.rejects(invalid.connect('first',newToken),/bot_verification_failed/);assert.equal((await bots.credentials('first')).token,newToken);
+ const same='777777:'+'z'.repeat(35),race=await Promise.allSettled([bots.connect('first',same),bots.connect(other,same)]);
+ assert.equal(race.filter(x=>x.status==='fulfilled').length,1);assert.equal(race.filter(x=>x.status==='rejected'&&x.reason.message==='bot_already_connected').length,1);
+ assert.equal((await pool.query("SELECT count(*) n FROM crm_org_experiment.bots WHERE bot_id='777777'")).rows[0].n,'1');
+ // Ciphertexts cannot be moved to another organization even if the DB is altered.
+ await pool.query("UPDATE crm_org_experiment.bots SET token_box=(SELECT token_box FROM crm_org_experiment.bots WHERE organization_id='first') WHERE organization_id=$1",[other]);await assert.rejects(bots.credentials(other),/bot_credentials_unavailable/);
+});
