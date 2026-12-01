@@ -5,6 +5,7 @@ const crypto=require('node:crypto');
 const {context,shortContext,riskyOutput}=require('./triage');
 const {queueHandoffNotice}=require('./handoff-notice');
 const settings=require('./ai-settings');
+const identity=require('./identity');
 const LEASE_MS=180000;
 const historyHash=c=>crypto.createHash('sha256').update(context(c)).digest('hex');
 function openExperimentalTenantAiClaim(store){
@@ -83,6 +84,22 @@ function openExperimentalTenantAiClaim(store){
    return true;
   });
  }
+ // Atomically hand off an unchanged AI dialogue and enqueue exactly one notice.
+ // A changed bot, dialogue, or settings invalidate the entire operation.
+ async function handoff(task,reason){
+  if(!task||typeof task.organizationId!=='string'||typeof task.owner!=='string'||!['provider_failure','handoff'].includes(reason))throw Error('invalid_handoff');
+  try{return await store.transactWithBot(task.organizationId,{revision:task.botRevision,route:task.botRoute},s=>{
+   if(!current(s,task))return false;
+   const job=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner),c=s.conversations[task.chatId];
+   if(c.mode!=='ai')return false;
+   const initialContext=c.intake?.initialText||'',summary=(initialContext?'Начальный запрос: '+initialContext+' | ':'')+shortContext(c);
+   job.stage='done';delete c.intake;delete c.waitingPaused;c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;
+   c.handoff={reason:reason==='provider_failure'?'Ошибка ИИ — нужна проверка сотрудника':'Ответ ИИ требует проверки сотрудника',summary:summary.slice(0,1200),initialContext,at:new Date().toISOString()};
+   const assignee=settings.current(s).config.defaultAssignee;
+   if(!c.assigneeUserId&&assignee&&s.staffUsers?.[assignee]?.active){c.assigneeUserId=assignee;identity.audit(s,{id:'system',name:'Система'},'ai_auto_assigned','conversation',c.id);}
+   s.jobs.push({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:false});return true;
+  });}catch(e){if(e.message==='bot_changed'||e.message==='organization_not_found'||e.message==='invalid_bot')return false;throw e;}
+ }
  // Cancel generation without network side effects. Only the owning worker may
  // end its own still-generating job; never overwrite a staff-taken dialogue.
  async function stop(task,reason){
@@ -97,6 +114,6 @@ function openExperimentalTenantAiClaim(store){
    return true;
   });
  }
- return {claim,isCurrent,reserve,finish,stop};
+ return {claim,isCurrent,reserve,finish,handoff,stop};
 }
 module.exports={openExperimentalTenantAiClaim};
