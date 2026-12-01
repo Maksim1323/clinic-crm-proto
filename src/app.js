@@ -26,7 +26,10 @@ function createServer(options={}) {
   const vaultKey=vault.keyFromEnv(env.STAFF_PASSWORD_VAULT_KEY);
   const vaultIssue='Хранилище паролей не настроено или ключ не подходит. Проверьте STAFF_PASSWORD_VAULT_KEY в Render.';
   const config=readConfig(env,options.dataFile),{admin,tg,hookSecret,baseUrl,autoEnabled}=config;
-  const store=openTransactionStore(config), external=createExternalClient(callFetch), telegram=createTelegram(external,tg);
+  // Internal test seam only: production startup never passes testStore. This
+  // permits exercising the existing API against isolated experimental stores
+  // without enabling organizations or changing the deployed storage path.
+  const store=options.testStore||openTransactionStore(config), external=createExternalClient(callFetch), telegram=createTelegram(external,tg);
   const aiFetch=config.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
   const ai=createAI(config,aiFetch===callFetch?external:createExternalClient(aiFetch),aiFetch);
   const LEASE_MS=180000;
