@@ -67,6 +67,20 @@ function openExperimentalTenantAiClaim(store){
    return true;
   });
  }
- return {claim,isCurrent,reserve,finish};
+ // Cancel generation without network side effects. Only the owning worker may
+ // end its own still-generating job; never overwrite a staff-taken dialogue.
+ async function stop(task,reason){
+  if(!task||typeof task.organizationId!=='string'||typeof task.owner!=='string'||!['provider_failure','handoff','stale'].includes(reason))throw Error('invalid_stop');
+  return store.transact(task.organizationId,s=>{
+   const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner),c=s.conversations[task.chatId];
+   if(!j||j.stage!=='generating'||j.chatId!==task.chatId)return false;j.stage='done';
+   if(c&&c.mode!=='assigned'){
+    c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;c.waitingPaused=true;
+    c.handoff={reason:reason==='provider_failure'?'Ошибка ИИ — проверьте диалог':reason==='handoff'?'Ответ требует проверки сотрудника':'Диалог или настройки изменились — проверьте диалог',summary:shortContext(c),at:new Date().toISOString()};
+   }
+   return true;
+  });
+ }
+ return {claim,isCurrent,reserve,finish,stop};
 }
 module.exports={openExperimentalTenantAiClaim};
