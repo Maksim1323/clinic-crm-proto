@@ -68,3 +68,14 @@ test('PostgreSQL: старое состояние без поля очереди
  const pool=new Pool({connectionString:url});t.after(()=>pool.end());const old={updates:[],conversations:{},sends:{},extra:'сохранить'};await reset(pool,old);const store=openTransactionStore(config);t.after(()=>store.close());await store.ready;
  assert.deepEqual((await pool.query('SELECT payload FROM clinic_state')).rows[0].payload,old);const current=await store.transact(s=>structuredClone(s));assert.deepEqual(current,{...old,jobs:[]});assert.deepEqual((await pool.query('SELECT payload FROM crm_v2.migration_backup')).rows[0].payload,old);
 });
+
+test('PostgreSQL: tenant rehearsal is read-only and rejects inconsistent source',{skip:!url},async t=>{
+ const {spawnSync}=require('node:child_process');const pool=new Pool({connectionString:url});t.after(()=>pool.end());await reset(pool);const store=openTransactionStore(config);t.after(()=>store.close());await store.ready;
+ const before=(await pool.query('SELECT payload FROM clinic_state')).rows[0].payload;
+ const run=()=>spawnSync(process.execPath,['scripts/tenant-migration-preview.js'],{env:{...process.env,DATABASE_URL:url},encoding:'utf8'});
+ let result=run();assert.equal(result.status,0,result.stderr);const report=JSON.parse(result.stdout);assert.equal(report.status,'ok');assert.equal(report.database_changed,false);assert.equal(report.organizations_enabled,false);assert.equal(report.counts.staff,1);assert.equal(report.counts.messages,2);
+ assert.deepEqual((await pool.query('SELECT payload FROM clinic_state')).rows[0].payload,before);assert.deepEqual((await pool.query('SELECT payload FROM crm_v2.migration_backup')).rows[0].payload,before);
+ // Direct edits do not alter the source mirror, so the rehearsal must fail closed.
+ await pool.query("UPDATE crm_v2.users SET payload=jsonb_set(payload,'{name}',to_jsonb('подмена'::text)) WHERE record_key='u_abc'");
+ result=run();assert.notEqual(result.status,0);assert.equal(result.stdout,'');assert.deepEqual((await pool.query('SELECT payload FROM clinic_state')).rows[0].payload,before);
+});
