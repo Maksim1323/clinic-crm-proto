@@ -118,7 +118,7 @@ function openExperimentalStore(databaseUrl){
  async function pendingOrganizations(after='',limit=20){
   await ready;if(typeof after!=='string'||after&&!ID.test(after)||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('invalid_scan');
   const r=await pool.query(`SELECT o.id FROM crm_org_experiment.organizations o JOIN crm_org_experiment.bots b ON b.organization_id=o.id
-   WHERE o.id>$1 AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.payload->'jobs') j WHERE j->>'stage'='queued' AND j->>'kind' IS DISTINCT FROM 'notice')
+   WHERE o.id>$1 AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.payload->'jobs') j WHERE j->>'stage'='queued')
    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(o.payload->'jobs') j WHERE j->>'stage' IN ('generating','sending')) ORDER BY o.id LIMIT $2`,[after,limit]);
   return r.rows.map(x=>x.id);
  }

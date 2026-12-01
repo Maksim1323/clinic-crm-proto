@@ -9,7 +9,8 @@ const {createGigachatFetch}=require('./integrations/gigachat-transport');
 const {createTelegram}=require('./integrations/telegram');
 const {initial,context,shortContext,trigger,riskyOutput,aiFailureReason}=require('./workflow/triage');
 const {routeIntake}=require('./workflow/intake');
-const {WAITING_FALLBACK,EMERGENCY_RESPONSE,emergency,safetyReply}=require('./workflow/waiting');
+const {WAITING_FALLBACK,emergency,safetyReply}=require('./workflow/waiting');
+const {queueHandoffNotice}=require('./workflow/handoff-notice');
 const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('./workflow/patient-autofill');
 const manual=require('./workflow/manual-records');
 const identity=require('./workflow/identity');
@@ -61,18 +62,10 @@ function createServer(options={}) {
     const info=initialContext?'Начальный запрос: '+initialContext+' | '+shortContext(c):shortContext(c);
     delete c.intake;c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;delete c.waitingPaused;
     c.handoff={reason:String(reason||'Нужна проверка сотрудника').slice(0,300),summary:String(summary||info).slice(0,1200),initialContext,at:new Date().toISOString()};autoAssign(state,c,preferred);
-    if(wasAi&&tg&&autoEnabled&&!suppressNotice)state.jobs.push({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:emergency(c.messages.at(-1)?.text)});
+    if(wasAi&&(tg||testSimulatedAuto)&&autoEnabled&&!suppressNotice)state.jobs.push({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:emergency(c.messages.at(-1)?.text)});
   }
   function waitingIssue(c,issue){if(c.mode==='waiting'&&c.handoff&&!c.handoff.reason.includes(issue))c.handoff.reason=(issue+' · '+c.handoff.reason).slice(0,300);}
   function pauseWaiting(c,issue){if(c.mode==='waiting'){c.waitingPaused=true;waitingIssue(c,issue);}}
-  function queueHandoffNotice(c,job){
-    const last=c.messages.filter(m=>m.direction==='in').at(-1)?.text||'';
-    const refuses=/(не\s+(?:хочу|буду|могу)\s+(?:указывать|оставлять|давать|сообщать|говорить|отвечать)|не спрашивайте|без вопросов|не нужен телефон|не звоните)/i.test(last);
-    const sensitive=job.urgent||refuses||/Медицинский|Несовершеннолетний|Жалоба|Срочное/i.test(c.handoff?.reason||'');
-    const askName=!sensitive&&!c.patient?.name,askPhone=!sensitive&&!c.patient?.phone;
-    const text=job.urgent?EMERGENCY_RESPONSE:sensitive?'Ваш вопрос передан сотруднику. Если хотите, можете добавить организационные детали — они будут видны в диалоге.':askName?'Ваш вопрос передан сотруднику. Как к вам обращаться? Например: «Меня зовут Анна».'+(askPhone?' Если хотите, можете также указать телефон для связи.':''):'Ваш вопрос передан сотруднику. Есть ли ещё организационные детали, которые вы хотели бы сообщить?'+(askPhone?' Если хотите, можете также указать телефон для связи.':'');
-    return {text,asked:askName||askPhone?{name:askName,phone:askPhone,left:2}:null};
-  }
   function owned(state,task){const job=state.jobs.find(j=>j.id===task.jobId);return job&&job.owner===task.owner&&['generating','sending'].includes(job.stage)?job:null;}
   async function claimJob(){return store.transact(state=>{
     const now=Date.now();

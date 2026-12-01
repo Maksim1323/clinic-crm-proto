@@ -12,7 +12,7 @@ function openExperimentalTenantAiSimulation({store,bots,simulateAI,simulateTeleg
   if(!task)return {status:'idle'};
   let decision;
   try{
-   decision=task.kind==='intake'||task.kind==='waiting_reply'&&task.reply?{action:'reply',reply:task.reply}:await simulateAI(task.history,{clinic:task.clinic,waiting:task.mode==='waiting'});
+   decision=task.kind==='notice'||task.kind==='intake'||task.kind==='waiting_reply'&&task.reply?{action:'reply',reply:task.reply}:await simulateAI(task.history,{clinic:task.clinic,waiting:task.mode==='waiting'});
   }catch(_){await queue.stop(task,'provider_failure');return {status:'handoff'};}
   if(!decision||decision.action!=='reply'||typeof decision.reply!=='string'||!decision.reply.trim()||decision.reply.length>3500||riskyOutput(decision.reply)){
    await queue.stop(task,'handoff');return {status:'handoff'};

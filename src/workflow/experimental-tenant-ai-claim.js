@@ -3,6 +3,7 @@
 // providers, send messages, schedule work, or recover expired jobs.
 const crypto=require('node:crypto');
 const {context,shortContext,riskyOutput}=require('./triage');
+const {queueHandoffNotice}=require('./handoff-notice');
 const settings=require('./ai-settings');
 const LEASE_MS=180000;
 const historyHash=c=>crypto.createHash('sha256').update(context(c)).digest('hex');
@@ -12,7 +13,7 @@ function openExperimentalTenantAiClaim(store){
   const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner),c=s.conversations[task.chatId];
   if(!j||j.stage!=='generating'||j.leaseUntil<=Date.now()||j.botRevision!==task.botRevision||j.botRoute!==task.botRoute||j.chatId!==task.chatId||!c||!Array.isArray(c.messages))return false;
   if(c.mode!==j.claimMode||(c.modeVersion||0)!==j.claimModeVersion||c.waitingPaused||settings.current(s).version!==j.claimSettingsVersion||historyHash(c)!==j.claimHistoryHash)return false;
-  if(s.jobs.some(x=>x!==j&&x.chatId===j.chatId&&x.stage==='queued'&&x.kind!=='notice'))return false;
+  if(j.kind!=='notice'&&s.jobs.some(x=>x!==j&&x.chatId===j.chatId&&x.stage==='queued'&&x.kind!=='notice'))return false;
   return true;
  }
  async function claim(org,bot){
@@ -23,9 +24,10 @@ function openExperimentalTenantAiClaim(store){
    // Invalid or obsolete queued jobs must not starve all later clinic work.
    // For uncertain state, stop automation and leave a human-readable handoff.
    for(let checked=0;checked<100;checked++){
-    job=s.jobs.find(j=>j.stage==='queued'&&j.kind!=='notice');if(!job)return null;
+    job=s.jobs.find(j=>j.stage==='queued');if(!job)return null;
     c=s.conversations[job.chatId];active=settings.current(s);
-    const eligible=c&&Array.isArray(c.messages)&&['ai','waiting'].includes(c.mode)&&!c.waitingPaused&&active.version===(job.settingsVersion??0)&&((job.kind==='waiting_reply')===(c.mode==='waiting'));
+    const notice=job.kind==='notice',expectedWaiting=notice||job.kind==='waiting_reply';
+    const eligible=c&&Array.isArray(c.messages)&&['ai','waiting'].includes(c.mode)&&!c.waitingPaused&&(notice||active.version===(job.settingsVersion??0))&&(expectedWaiting===(c.mode==='waiting'));
     if(eligible)break;
     job.stage='done';
     if(c&&Array.isArray(c.messages)&&c.mode!=='assigned'&&!c.waitingPaused){c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;c.waitingPaused=true;c.handoff={reason:'Задание устарело — проверьте диалог',summary:shortContext(c),at:new Date().toISOString()};}
@@ -35,7 +37,8 @@ function openExperimentalTenantAiClaim(store){
    const owner=crypto.randomUUID(),now=Date.now();
    job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='generating';job.botRevision=bot.revision;job.botRoute=bot.route;
    job.claimMode=c.mode;job.claimModeVersion=c.modeVersion||0;job.claimSettingsVersion=active.version;job.claimHistoryHash=historyHash(c);
-   return {organizationId:org,jobId:job.id,owner,chatId:job.chatId,botRevision:bot.revision,botRoute:bot.route,mode:c.mode,modeVersion:c.modeVersion||0,settingsVersion:active.version,history:context(c),clinic:structuredClone(active.config),kind:job.kind||'',reply:job.reply||''};
+   if(job.kind==='notice'){const notice=queueHandoffNotice(c,job);job.claimNoticeText=notice.text;job.claimNoticeAsked=notice.asked;job.claimBefore=c.messages.filter(m=>m.direction==='in').at(-1)?.id||null;}
+   return {organizationId:org,jobId:job.id,owner,chatId:job.chatId,botRevision:bot.revision,botRoute:bot.route,mode:c.mode,modeVersion:c.modeVersion||0,settingsVersion:active.version,history:context(c),clinic:structuredClone(active.config),kind:job.kind||'',reply:job.kind==='notice'?job.claimNoticeText:job.reply||''};
   });
  }
  // A positive snapshot is not permission to send: reserve() must perform the
@@ -50,8 +53,9 @@ function openExperimentalTenantAiClaim(store){
   try{return await store.transactWithBot(task.organizationId,{revision:task.botRevision,route:task.botRoute},s=>{
    if(!current(s,task))return null;
    const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner);
-   if(!Number.isSafeInteger(j.updateId)||j.updateId<0)return null;
-   const key='auto_'+String(j.updateId).padStart(20,'0');if(Object.hasOwn(s.sends,key))return null;
+   const notice=j.kind==='notice';
+   if(notice?(!/^notice_[a-f0-9]{32}$/.test(j.id)||text.trim()!==j.claimNoticeText):(!Number.isSafeInteger(j.updateId)||j.updateId<0))return null;
+   const key=notice?j.id:'auto_'+String(j.updateId).padStart(20,'0');if(Object.hasOwn(s.sends,key))return null;
    // A pending send blocks reconnect. No actual network transmission happens
    // in this experiment; an uncertain result must never be retried blindly.
    j.stage='sending';j.leaseUntil=Date.now()+LEASE_MS;
@@ -68,7 +72,10 @@ function openExperimentalTenantAiClaim(store){
    const digest=crypto.createHash('sha256').update(reservation.text).digest('hex');
    if(!entry||entry.kind!=='experimental_auto'||entry.status!=='pending'||entry.owner!==reservation.owner||entry.jobId!==reservation.jobId||entry.chatId!==reservation.chatId||entry.botRevision!==reservation.botRevision||entry.botRoute!==reservation.botRoute||entry.textHash!==digest||!j||j.stage!=='sending'||!c||!Array.isArray(c.messages))return false;
    entry.status=result.status;entry.finishedAt=new Date().toISOString();j.stage='done';
-   if(result.status==='sent')c.messages.push({id:String(result.messageId),direction:'out',author:'ai',text:reservation.text,at:entry.finishedAt});
+   if(result.status==='sent'){
+    if(j.kind==='notice'&&j.claimNoticeAsked&&c.messages.filter(m=>m.direction==='in').at(-1)?.id===j.claimBefore)c.awaitingContactReply=j.claimNoticeAsked;
+    c.messages.push({id:String(result.messageId),direction:'out',author:j.kind==='notice'?'system':'ai',text:reservation.text,at:entry.finishedAt});
+   }
    else if(c.mode!=='assigned'){
     c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;c.waitingPaused=true;
     c.handoff={reason:result.status==='unknown'?'Результат отправки неизвестен — проверьте Telegram':'Telegram не подтвердил отправку ответа',summary:shortContext(c),at:entry.finishedAt};
