@@ -104,15 +104,26 @@ function openExperimentalTenantAiClaim(store){
  // end its own still-generating job; never overwrite a staff-taken dialogue.
  async function stop(task,reason){
   if(!task||typeof task.organizationId!=='string'||typeof task.owner!=='string'||!['provider_failure','handoff','stale'].includes(reason))throw Error('invalid_stop');
-  return store.transact(task.organizationId,s=>{
+  const update=(s,botCurrent)=>{
    const j=s.jobs.find(x=>x.id===task.jobId&&x.owner===task.owner),c=s.conversations[task.chatId];
-   if(!j||j.stage!=='generating'||j.chatId!==task.chatId)return false;j.stage='done';
-   if(c&&c.mode!=='assigned'){
+   if(!j||j.stage!=='generating'||j.chatId!==task.chatId)return false;
+   const sameMode=c&&c.mode===j.claimMode&&(c.modeVersion||0)===j.claimModeVersion;
+   const later=s.jobs.some(x=>x!==j&&x.chatId===j.chatId&&x.stage==='queued'&&x.kind!=='notice');
+   const safeNewer=reason==='stale'&&botCurrent&&sameMode&&!c.waitingPaused&&settings.current(s).version===j.claimSettingsVersion&&later;
+   // A notice invalidated before reservation may be recalculated against the
+   // newer message; no external send has occurred at the generating stage.
+   if(safeNewer&&j.kind==='notice'){j.stage='queued';delete j.owner;delete j.leaseUntil;return true;}
+   j.stage='done';
+   // Never replace a later transfer, resume, or employee takeover with the old
+   // result. A queued newer message can proceed when all other guards match.
+   if(c&&sameMode&&!safeNewer&&c.mode!=='assigned'){
     c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;c.waitingPaused=true;
     c.handoff={reason:reason==='provider_failure'?'Ошибка ИИ — проверьте диалог':reason==='handoff'?'Ответ требует проверки сотрудника':'Диалог или настройки изменились — проверьте диалог',summary:shortContext(c),at:new Date().toISOString()};
    }
    return true;
-  });
+  };
+  try{return await store.transactWithBot(task.organizationId,{revision:task.botRevision,route:task.botRoute},s=>update(s,true));}
+  catch(e){if(e.message==='bot_changed')return store.transact(task.organizationId,s=>update(s,false));throw e;}
  }
  return {claim,isCurrent,reserve,finish,handoff,stop};
 }
