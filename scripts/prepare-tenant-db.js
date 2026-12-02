@@ -26,4 +26,4 @@ if(require.main===module){
   console.error('Tenant schema preparation stopped: '+(safe.has(e?.message)?e.message:'storage_unavailable'));process.exitCode=1;
  });
 }
-module.exports={prepareTenantDatabase};
+module.exports={prepareTenantDatabase,databaseName};

@@ -15,3 +15,8 @@ test('tenant connection fails closed on legacy database or missing composite for
  }
  assert.throws(()=>openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'same',legacyDatabaseName:'same'}),/tenant_database_configuration_required/);
 });
+test('shared database connection requires explicit mode and a legacy store',async()=>{
+ const pool=mockPool({legacy:'clinic_state'});const runtime=openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:'new_db',sharedExistingDatabase:true,PoolClass:class {constructor(){return pool;}}});await runtime.ready;await runtime.close();
+ const missing=mockPool();const r=openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:'new_db',sharedExistingDatabase:true,PoolClass:class {constructor(){return missing;}}});await assert.rejects(r.ready,/tenant_database_mismatch/);
+ assert.throws(()=>openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:'old_db',sharedExistingDatabase:true}),/tenant_database_configuration_required/);
+});

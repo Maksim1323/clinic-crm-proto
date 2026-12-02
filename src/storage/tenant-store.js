@@ -5,6 +5,7 @@
 const crypto=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
 const identity=require('../workflow/identity');
+const {matchesRequired}=require('../workflow/clinic-login');
 const ORG=/^org_[a-f0-9]{32}$/;
 const TOKEN=/^[a-zA-Z0-9_-]{43}$/;
 const LOGIN=/^[a-zA-Z0-9_.-]{3,40}$/;
@@ -32,14 +33,17 @@ async function transaction(pool,fn){
  const c=await pool.connect();try{await c.query('BEGIN');const value=await fn(c);await c.query('COMMIT');return value;}
  catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
-// Must be called deliberately for a separate, empty database. Never invokes
-// legacy migration, copies user data, or drops anything. Serialize all starters.
-async function initializeTenantSchema(pool,expectedDatabase){
- if(typeof expectedDatabase!=='string'||!expectedDatabase||expectedDatabase.length>63)throw Error('tenant_database_confirmation_required');
+// Explicit operation only. The default requires a separate empty DB. The
+// shared mode creates only crm_tenant next to the legacy schema; it does not
+// migrate old data or make the ordinary server tenant-aware.
+async function initializeTenantSchema(pool,expectedDatabase,{sharedExistingDatabase=false}={}){
+ if(typeof expectedDatabase!=='string'||!expectedDatabase||expectedDatabase.length>63||typeof sharedExistingDatabase!=='boolean')throw Error('tenant_database_confirmation_required');
  return transaction(pool,async c=>{
   await c.query('SELECT pg_advisory_xact_lock(735812761)');
   const db=await c.query("SELECT current_database() AS name,to_regclass('public.clinic_state') AS legacy,to_regclass('crm_tenant.schema_version') AS version_table, EXISTS (SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace WHERE r.relkind IN ('r','p','v','m','f','S') AND n.nspname NOT IN ('pg_catalog','information_schema','crm_tenant') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%') AS other_tables, EXISTS (SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname='crm_tenant') AS tenant_objects");
-  if(db.rowCount!==1||db.rows[0].name!==expectedDatabase||db.rows[0].legacy!==null||db.rows[0].other_tables!==false)throw Error('separate_empty_database_required');
+  if(db.rowCount!==1||db.rows[0].name!==expectedDatabase)throw Error('tenant_database_mismatch');
+  if(sharedExistingDatabase){if(!db.rows[0].legacy)throw Error('legacy_database_required');}
+  else if(db.rows[0].legacy!==null||db.rows[0].other_tables!==false)throw Error('separate_empty_database_required');
   if(db.rows[0].version_table!==null){
    const version=await c.query('SELECT version FROM crm_tenant.schema_version WHERE id=1 FOR UPDATE');
    const tables=await c.query("SELECT to_regclass('crm_tenant.organizations') AS organizations,to_regclass('crm_tenant.logins') AS logins,to_regclass('crm_tenant.sessions') AS sessions");
@@ -80,12 +84,12 @@ function createTenantStore(pool){
  async function transact(id,fn){
   if(!ORG.test(id)||typeof fn!=='function')throw Error('invalid_organization');
   return transaction(pool,async c=>{
-   const r=await c.query('SELECT payload FROM crm_tenant.organizations WHERE id=$1 FOR UPDATE',[id]);if(r.rowCount!==1)throw Error('organization_not_found');
+   const r=await c.query('SELECT name,payload FROM crm_tenant.organizations WHERE id=$1 FOR UPDATE',[id]);if(r.rowCount!==1)throw Error('organization_not_found');
    const state=validState(r.rows[0].payload);
    const exact=await c.query('SELECT payload=$2::jsonb AS same FROM crm_tenant.organizations WHERE id=$1',[id,JSON.stringify(state)]);
    if(exact.rowCount!==1||exact.rows[0].same!==true)throw Error('tenant_roundtrip_mismatch');
    const beforeState=structuredClone(state),before=indexes(state);
-   const value=fn(state);if(value&&typeof value.then==='function')throw Error('async_transaction_forbidden');
+   const value=fn(state,r.rows[0].name);if(value&&typeof value.then==='function')throw Error('async_transaction_forbidden');
    const after=indexes(state);
    if(isDeepStrictEqual(state,beforeState))return value;
    const saved=await c.query('UPDATE crm_tenant.organizations SET payload=$2::jsonb,revision=revision+1 WHERE id=$1 RETURNING payload',[id,JSON.stringify(state)]);
@@ -108,17 +112,17 @@ function createTenantStore(pool){
   try{await create(id,data.organizationName,state);}catch(e){if(e.code==='23505'&&e.constraint==='logins_pkey')return {status:409,error:'Такой логин уже занят.'};throw e;}
   return {status:200,user:made.user,token:made.token};
  }
- async function login(loginName,password){
-  if(typeof loginName!=='string'||!LOGIN.test(loginName)||typeof password!=='string'||Buffer.byteLength(password)>512)return {status:400};
+ async function login(loginName,password,clinicName){
+  if(typeof loginName!=='string'||!LOGIN.test(loginName)||typeof password!=='string'||Buffer.byteLength(password)>512||typeof clinicName!=='string'||!clinicName.trim()||clinicName.length>120)return {status:400};
   const found=await pool.query('SELECT organization_id,user_id FROM crm_tenant.logins WHERE login=$1',[loginName.toLowerCase()]);
   if(found.rowCount!==1){await identity.passwordMatches(password,{salt:'0'.repeat(32),hash:'0'.repeat(64)});return {status:401};}
   const {organization_id:id,user_id:uid}=found.rows[0];
   const snap=await transact(id,s=>{identity.ensure(s);return {user:s.staffUsers[uid]||null,count:identity.currentFailures(s,loginName).length};});
   if(snap.count>=10)return {status:429};
   const verified=await identity.passwordMatches(password,snap.user?.password||{salt:'0'.repeat(32),hash:'0'.repeat(64)});
-  return transact(id,s=>{
+  return transact(id,(s,organizationName)=>{
    identity.ensure(s);if(identity.currentFailures(s,loginName).length>=10)return {status:429};const u=s.staffUsers[uid];
-   if(!verified||!u?.active||u.id!==uid||u.login.toLowerCase()!==loginName.toLowerCase()||u.password?.hash!==snap.user?.password?.hash||u.passwordRevision!==snap.user?.passwordRevision){
+   if(!verified||!matchesRequired(clinicName,organizationName)||!u?.active||u.id!==uid||u.login.toLowerCase()!==loginName.toLowerCase()||u.password?.hash!==snap.user?.password?.hash||u.passwordRevision!==snap.user?.passwordRevision){
     const first=identity.currentFailures(s,loginName).length===0;identity.failure(s,loginName);if(first)identity.audit(s,{id:'anonymous',name:'Неизвестный'},'login_failed','auth','');return {status:401};
    }
    delete s.staffLoginFailures[identity.hash(loginName.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {status:200,user:identity.publicUser(u),token:identity.issue(s,u)};

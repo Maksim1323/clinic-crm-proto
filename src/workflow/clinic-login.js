@@ -10,5 +10,6 @@ function clinicName(env){
 }
 // Missing field remains accepted by the legacy API for old clients. Never use
 // this compatibility rule for multi-clinic authentication or authorization.
-function matchesLegacy(provided,expected){return provided===undefined||!!normalize(provided)&&normalize(provided)===normalize(expected);}
-module.exports={clinicName,matchesLegacy};
+function matchesRequired(provided,expected){return !!normalize(provided)&&normalize(provided)===normalize(expected);}
+function matchesLegacy(provided,expected){return provided===undefined||matchesRequired(provided,expected);}
+module.exports={clinicName,matchesLegacy,matchesRequired};
