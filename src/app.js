@@ -14,6 +14,7 @@ const {queueHandoffNotice}=require('./workflow/handoff-notice');
 const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('./workflow/patient-autofill');
 const manual=require('./workflow/manual-records');
 const identity=require('./workflow/identity');
+const clinicLogin=require('./workflow/clinic-login');
 const vault=require('./workflow/staff-password-vault');
 const aiSettings=require('./workflow/ai-settings');
 const patientSearch=require('./workflow/patient-search');
@@ -34,6 +35,7 @@ function createServer(options={}) {
   // Test-only injected organization router, never selected by environment or HTTP.
   // Non-scoped integrations stay disabled in this mode until separately migrated.
   const testOrganizations=options.testOrganizations||null,testBots=options.testBots||null;
+  const legacyClinicName=testOrganizations?'':clinicLogin.clinicName(env);
   if(testOrganizations&&!options.testStore||testBots&&!testOrganizations)throw Error('experimental_store_required');
   // Explicit internal test injection only; no environment or HTTP switch can
   // activate tenant auto-reply. Never accept a real global Telegram token here.
@@ -188,7 +190,7 @@ function createServer(options={}) {
         const result=await store.transact(state=>processTelegramUpdate(state,u));schedule();return json(res,result.status,result.data);
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
-      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{}),...(simulatedWebhook?{testBotSettingsAvailable:true}:{})});}
+      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{}),...(!testOrganizations?{legacyClinicName}:{}),...(simulatedWebhook?{testBotSettingsAvailable:true}:{})});}
       // The endpoint exists only in the explicitly injected local test mode.
       if(testOrganizations&&req.method==='POST'&&pathname==='/api/auth/register'){
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const result=await testOrganizations.register(await body(req));
@@ -206,8 +208,8 @@ function createServer(options={}) {
         const snapshot=await store.transact(s=>{identity.ensure(s);return {count:identity.currentFailures(s,d.login).length,user:Object.values(s.staffUsers).find(u=>u.login.toLowerCase()===d.login.toLowerCase())||null};});
         if(snapshot.count>=10)return fail(res,429,'Слишком много попыток. Подождите минуту.');
         const verified=await identity.passwordMatches(d.password,snapshot.user?.password||{salt:'00000000000000000000000000000000',hash:'0'.repeat(64)});
-        const r=await store.transact(s=>{identity.ensure(s);const u=snapshot.user&&s.staffUsers[snapshot.user.id];if(!verified||!u?.active||u.password.hash!==snapshot.user.password.hash){const first=identity.currentFailures(s,d.login).length===0;identity.failure(s,d.login);if(first)identity.audit(s,{id:'anonymous',name:'Неизвестный'},'login_failed','auth','');return null;}delete s.staffLoginFailures[identity.hash(d.login.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {user:identity.publicUser(u),token:identity.issue(s,u)};});
-        return r?json(res,200,r):fail(res,401,'Неверный логин или пароль.');
+        const r=await store.transact(s=>{identity.ensure(s);const u=snapshot.user&&s.staffUsers[snapshot.user.id];if(!verified||!clinicLogin.matchesLegacy(d.clinicName,legacyClinicName)||!u?.active||u.password.hash!==snapshot.user.password.hash){const first=identity.currentFailures(s,d.login).length===0;identity.failure(s,d.login);if(first)identity.audit(s,{id:'anonymous',name:'Неизвестный'},'login_failed','auth','');return null;}delete s.staffLoginFailures[identity.hash(d.login.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {user:identity.publicUser(u),token:identity.issue(s,u)};});
+        return r?json(res,200,r):fail(res,401,'Неверная клиника, логин или пароль.');
       }
       const token=(req.headers.authorization||'').replace(/^Bearer /,'');let actor;
       const tx=fn=>testOrganizations

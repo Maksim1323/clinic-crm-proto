@@ -39,16 +39,16 @@
   window.crmCardFieldVisible=function(key,reference,visibility,defaultVisible){const u=window.crmUser;if(!u||u.role==='administrator'&&['plan','bonuses'].includes(key))return false;const personal=u.cardDisplay?.overrides?.[reference]?.[key],global=u.cardDisplay?.defaults?.[key];if(typeof personal==='boolean')return personal;if(typeof global==='boolean')return global;return window.crmFieldAllowed(key)&&(typeof visibility?.[key]==='boolean'?visibility[key]:defaultVisible);};
   window.crmFillStaff=function(select,selected=''){select.replaceChildren(new Option('Не назначен',''));window.crmStaff.filter(u=>u.active).forEach(u=>select.add(new Option(u.name,u.id)));if(selected&&!window.crmStaff.some(u=>u.id===selected&&u.active))select.add(new Option('Неактивный сотрудник',selected));select.value=selected;};
   async function authPost(url,data){const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}),value=await r.json();if(!r.ok)throw Error(value.error||'Ошибка входа');return value;}
-  let needsBootstrap=false,canRegister=false,registering=false;
+  let needsBootstrap=false,canRegister=false,registering=false,legacyClinicName='';
   function renderLoginMode(){
     const registration=canRegister&&!needsBootstrap&&registering;
-    el('bootstrap-key-wrap').style.display=needsBootstrap?'':'none';el('bootstrap-name-wrap').style.display=needsBootstrap||registration?'':'none';el('registration-clinic-wrap').style.display=registration?'':'none';
+    el('bootstrap-key-wrap').style.display=needsBootstrap?'':'none';el('bootstrap-name-wrap').style.display=needsBootstrap||registration?'':'none';el('registration-clinic-wrap').style.display=registration?'':'none';el('legacy-clinic-wrap').style.display=!needsBootstrap&&!registration&&legacyClinicName?'':'none';
     el('crm-register-toggle').hidden=!canRegister||needsBootstrap;el('crm-register-toggle').textContent=registration?'Уже есть доступ':'Регистрация клиники';
     el('tg-login-title').textContent=needsBootstrap?'Создать управляющего':registration?'Регистрация клиники':'Вход в CRM';
     el('login-hint').textContent=needsBootstrap?'Один раз укажите ADMIN_TOKEN и создайте личный логин и пароль (от 8 символов).':registration?'Создайте клинику и учётную запись управляющего.':'Войдите под личной учётной записью.';
     el('crm-login-submit').textContent=needsBootstrap||registration?'Создать и войти':'Войти';el('crm-login-password').autocomplete=registration||needsBootstrap?'new-password':'current-password';
   }
-  async function setupLogin(){try{const r=await fetch('/api/auth/status'),v=await r.json();needsBootstrap=!v.configured;canRegister=v.registrationAvailable===true;if(!canRegister)registering=false;renderLoginMode();}catch(_){el('crm-login-error').textContent='Сервер недоступен.';}}
+  async function setupLogin(){try{const r=await fetch('/api/auth/status'),v=await r.json();needsBootstrap=!v.configured;canRegister=v.registrationAvailable===true;legacyClinicName=typeof v.legacyClinicName==='string'?v.legacyClinicName:'';if(legacyClinicName&&!el('crm-login-clinic').value)el('crm-login-clinic').value=legacyClinicName;if(!canRegister)registering=false;renderLoginMode();}catch(_){el('crm-login-error').textContent='Сервер недоступен.';}}
   window.crmToggleRegistration=function(){if(!canRegister||needsBootstrap||isLoggingIn)return;registering=!registering;el('crm-login-password').value='';el('crm-login-error').textContent='';renderLoginMode();};
   window.crmSetUser=function(user){window.crmUser=user;document.querySelector('.user-name').textContent=user?.name||'CRM';document.querySelector('.user-role').textContent=({administrator:'Администратор',curator:'Куратор',manager:'Управляющий'})[user?.role]||'';el('crm-user-avatar').textContent=Array.from((user?.name||'').trim())[0]?.toLocaleUpperCase('ru-RU')||'?';el('crm-user-toggle').hidden=!user;el('crm-session-btn').style.display=user?'none':'';if(!user){closeUserMenu();newStaffCredentials.clear();}el('crm-assistant-btn').style.display=user?'':'none';el('crm-staff-btn').style.display=user?.role==='manager'?'':'none';el('crm-ai-btn').style.display=user?.role==='manager'?'':'none';document.querySelectorAll('#pf-plan,#pf-bonuses,#tg-pf-plan,#tg-pf-bonuses').forEach(e=>e.closest('.form-field').style.display=user?.role==='administrator'?'none':'');};
 
@@ -86,13 +86,14 @@
   };
   window.tgLogin = async function(){
     if(isLoggingIn)return;
-    const supplied={login:el('crm-login-username').value.trim(),password:el('crm-login-password').value,name:el('crm-login-name').value.trim(),setupToken:el('tg-admin-token').value,organizationName:el('crm-register-clinic').value.trim()};el('crm-login-password').value='';el('tg-admin-token').value='';
+    const supplied={login:el('crm-login-username').value.trim(),password:el('crm-login-password').value,name:el('crm-login-name').value.trim(),setupToken:el('tg-admin-token').value,organizationName:el('crm-register-clinic').value.trim(),clinicName:el('crm-login-clinic').value.trim()};el('crm-login-password').value='';el('tg-admin-token').value='';
     if(!supplied.login||!supplied.password){el('crm-login-error').textContent='Введите логин и пароль.';return;}
+    if(!needsBootstrap&&!registering&&legacyClinicName&&!supplied.clinicName){el('crm-login-error').textContent='Укажите название клиники.';return;}
     if(registering&&(!supplied.organizationName||!supplied.name)){el('crm-login-error').textContent='Укажите название клиники и ФИО управляющего.';return;}
     isLoggingIn=true;el('crm-login-submit').disabled=true;el('crm-login-error').textContent='';
     const version=++sessionVersion;
     try {
-      const payload=needsBootstrap?{login:supplied.login,password:supplied.password,name:supplied.name,setupToken:supplied.setupToken}:registering?{login:supplied.login,password:supplied.password,name:supplied.name,organizationName:supplied.organizationName}:{login:supplied.login,password:supplied.password};
+      const payload=needsBootstrap?{login:supplied.login,password:supplied.password,name:supplied.name,setupToken:supplied.setupToken}:registering?{login:supplied.login,password:supplied.password,name:supplied.name,organizationName:supplied.organizationName}:{login:supplied.login,password:supplied.password,...(legacyClinicName?{clinicName:supplied.clinicName}:{})};
       const auth=await authPost(needsBootstrap?'/api/auth/bootstrap':registering?'/api/auth/register':'/api/auth/login',payload);if(version!==sessionVersion)return;adminToken=auth.token;window.crmSetUser(auth.user);
       const data=await api('/api/telegram/conversations');
       if(version!==sessionVersion)return;
