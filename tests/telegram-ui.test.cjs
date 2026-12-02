@@ -59,7 +59,7 @@ test('Кнопки Telegram работают без системных диал�
   assert.match(d.getElementById('tg-login-title').textContent,/Вход в CRM/);
   assert.equal(d.querySelector('#inbox-list [data-source="telegram"]'),null,'приватный чат не показан без входа');
   d.getElementById('crm-login-username').value=sessionFixture.credentials.login;d.getElementById('crm-login-password').value='incorrect-token';await w.tgLogin();
-  assert.match(d.getElementById('crm-login-error').textContent,/Неверный/);assert.equal(d.getElementById('tg-login-modal').classList.contains('open'),true);
+  assert.match(d.getElementById('crm-login-error').textContent,/Неверн/);assert.equal(d.getElementById('tg-login-modal').classList.contains('open'),true);
   d.getElementById('crm-login-username').value=sessionFixture.credentials.login;d.getElementById('crm-login-password').value=sessionFixture.credentials.password;await w.tgLogin();
   assert.equal(d.getElementById('tg-login-modal').classList.contains('open'),false);
   assert.equal(d.getElementById('crm-session-btn').style.display,'none');assert.equal(d.getElementById('crm-user-menu').hidden,true);

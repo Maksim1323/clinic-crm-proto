@@ -29,3 +29,11 @@ test('login UI shows clinic field, requires it and sends it to server',async()=>
   d.getElementById('crm-login-clinic').value='Север';d.getElementById('crm-login-password').value='example-password';await w.tgLogin();const call=requests.find(x=>x.url==='/api/auth/login');assert.equal(JSON.parse(call.options.body).clinicName,'Север');assert.equal(d.getElementById('crm-login-password').value,'');await new Promise(resolve=>setTimeout(resolve,60));
  }finally{dom.window.close();}
 });
+test('tenant login UI requires the clinic without preselecting one',async()=>{
+ const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),script=fs.readFileSync(path.join(__dirname,'../js/telegram.js'),'utf8'),dom=new JSDOM(html,{url:'https://crm.invalid/',runScripts:'outside-only'}),w=dom.window,d=w.document,requests=[];
+ w.crmUiState={clear(){}};w.crmClearManual=()=>{};w.fetch=async(url,options)=>{requests.push({url,options});return {ok:url!=='/api/auth/login',status:url==='/api/auth/login'?401:200,json:async()=>url==='/api/auth/status'?{configured:true,clinicNameRequired:true}:{error:'Неверный вход'}};};
+ try{w.eval(script);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(d.getElementById('legacy-clinic-wrap').style.display,'');assert.equal(d.getElementById('crm-login-clinic').value,'');
+ d.getElementById('crm-login-username').value='manager';d.getElementById('crm-login-password').value='example-password';await w.tgLogin();assert.match(d.getElementById('crm-login-error').textContent,/клиники/i);
+ d.getElementById('crm-login-clinic').value='Север';d.getElementById('crm-login-password').value='example-password';await w.tgLogin();assert.equal(JSON.parse(requests.find(x=>x.url==='/api/auth/login').options.body).clinicName,'Север');await new Promise(resolve=>setTimeout(resolve,60));
+ }finally{dom.window.close();}
+});

@@ -28,14 +28,16 @@ function createServer(options={}) {
   const vaultKey=vault.keyFromEnv(env.STAFF_PASSWORD_VAULT_KEY);
   const vaultIssue='Хранилище паролей не настроено или ключ не подходит. Проверьте STAFF_PASSWORD_VAULT_KEY в Render.';
   const config=readConfig(env,options.dataFile),{admin,tg,hookSecret,baseUrl,autoEnabled}=config;
-  // Internal test seam only: production startup never passes testStore. This
-  // permits exercising the existing API against isolated experimental stores
-  // without enabling organizations or changing the deployed storage path.
-  const store=options.testStore||openTransactionStore(config), external=createExternalClient(callFetch), telegram=createTelegram(external,tg);
-  // Test-only injected organization router, never selected by environment or HTTP.
-  // Non-scoped integrations stay disabled in this mode until separately migrated.
+  // Internal tenant adapter only: ordinary startup cannot select it yet. Keep
+  // every unscoped access forbidden even if the injected adapter has one.
+  const tenantStore=options.tenantStore||null;
+  if(tenantStore&&(options.testStore||options.testOrganizations||options.testBots||options.testSimulatedAutoReply||options.testSimulatedWebhook||tg||hookSecret||autoEnabled))throw Error('unsafe_tenant_configuration');
+  if(tenantStore&&(!tenantStore.ready||typeof tenantStore.ready.then!=='function'||typeof tenantStore.check!=='function'||typeof tenantStore.login!=='function'||typeof tenantStore.transactByToken!=='function'||typeof tenantStore.close!=='function'))throw Error('invalid_tenant_store');
+  const store=tenantStore?{ready:tenantStore.ready,kind:tenantStore.kind,transact:async()=>{throw Error('unscoped_tenant_transaction_forbidden');},close:()=>tenantStore.close()}:options.testStore||openTransactionStore(config);
+  const external=createExternalClient(callFetch),telegram=createTelegram(external,tg);
+  // Local experimental injection remains separate from the new tenant adapter.
   const testOrganizations=options.testOrganizations||null,testBots=options.testBots||null;
-  const legacyClinicName=testOrganizations?'':clinicLogin.clinicName(env);
+  const legacyClinicName=testOrganizations||tenantStore?'':clinicLogin.clinicName(env);
   if(testOrganizations&&!options.testStore||testBots&&!testOrganizations)throw Error('experimental_store_required');
   // Explicit internal test injection only; no environment or HTTP switch can
   // activate tenant auto-reply. Never accept a real global Telegram token here.
@@ -161,7 +163,7 @@ function createServer(options={}) {
           state.updates.push(u.update_id);state.updates=state.updates.slice(-3000);return response(200,{ok:true});
   }
   let processing=false,closed=false;
-  function schedule(){if(!closed&&!testOrganizations)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди тестового ИИ')));}
+  function schedule(){if(!closed&&!testOrganizations&&!tenantStore)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди тестового ИИ')));}
   async function drain(){
     if(processing||closed)return;processing=true;
     try{while(!closed){const task=await claimJob();if(!task)break;if(task.skip)continue;if(task.notice){await deliver(task);continue;}const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);}}
@@ -175,7 +177,8 @@ function createServer(options={}) {
     try{
       await store.ready;if(testOrganizations)await testOrganizations.ready;
       if(req.method==='GET'&&files(req,res,pathname))return;
-      if(req.method==='GET'&&pathname==='/health'){if(testOrganizations)await testOrganizations.check();else await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
+      if(req.method==='GET'&&pathname==='/health'){if(tenantStore)await tenantStore.check();else if(testOrganizations)await testOrganizations.check();else await store.transact(()=>null);return json(res,200,{status:'ok',mode:'test-only',storage:store.kind});}
+      if(tenantStore&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||pathname.startsWith('/api/telegram/webhook/')))return fail(res,503,'Webhook пока недоступен в многоклиническом режиме.');
       if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||!testBots&&pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
       const testHook=testBots&&pathname.match(/^\/api\/telegram\/webhook\/([a-zA-Z0-9_-]{32})$/);
       if(testHook&&req.method==='POST'){
@@ -190,14 +193,15 @@ function createServer(options={}) {
         const result=await store.transact(state=>processTelegramUpdate(state,u));schedule();return json(res,result.status,result.data);
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
-      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{}),...(!testOrganizations?{legacyClinicName}:{}),...(simulatedWebhook?{testBotSettingsAvailable:true}:{})});}
+      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations||tenantStore?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{}),...(tenantStore?{clinicNameRequired:true}:{}),...(!testOrganizations&&!tenantStore?{legacyClinicName}:{}),...(simulatedWebhook?{testBotSettingsAvailable:true}:{})});}
+      if(tenantStore&&pathname==='/api/auth/register')return fail(res,503,'Регистрация клиник пока недоступна.');
       // The endpoint exists only in the explicitly injected local test mode.
       if(testOrganizations&&req.method==='POST'&&pathname==='/api/auth/register'){
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const result=await testOrganizations.register(await body(req));
         return result.status===200?json(res,200,{user:result.user,token:result.token}):fail(res,result.status,result.error);
       }
       if(req.method==='POST'&&pathname==='/api/auth/bootstrap'){
-        if(testOrganizations)return fail(res,403,'Первоначальная настройка недоступна в эксперименте.');
+        if(testOrganizations||tenantStore)return fail(res,403,'Первоначальная настройка недоступна в этом режиме.');
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const d=await body(req),problem=identity.credentials(d.login,d.name,d.password);if(problem)return fail(res,400,problem);
         if(admin.length<24||!equal(d.setupToken,admin))return fail(res,403,'Неверный ключ первоначальной настройки.');
         const secret=await identity.passwordHash(d.password),r=await store.transact(s=>identity.bootstrap(s,d,secret));return r.error?fail(res,r.status,r.error):json(res,200,{user:r.user,token:r.token});
@@ -205,6 +209,11 @@ function createServer(options={}) {
       if(req.method==='POST'&&pathname==='/api/auth/login'){
         const d=await body(req);if(typeof d.login!=='string'||!/^[a-zA-Z0-9_.-]{3,40}$/.test(d.login)||typeof d.password!=='string'||Buffer.byteLength(d.password)>512)return fail(res,400,'Проверьте логин и пароль.');
         if(testOrganizations){const result=await testOrganizations.login(d.login,d.password);if(result.status===200)return json(res,200,{user:result.user,token:result.token});return fail(res,result.status,result.status===429?'Слишком много попыток. Подождите минуту.':'Неверный логин или пароль.');}
+        if(tenantStore){
+          if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');
+          if(typeof d.clinicName!=='string'||!d.clinicName.trim()||d.clinicName.length>120)return fail(res,400,'Укажите название клиники.');
+          const result=await tenantStore.login(d.login,d.password,d.clinicName);if(result.status===200)return json(res,200,{user:result.user,token:result.token});return fail(res,result.status,result.status===429?'Слишком много попыток. Подождите минуту.':'Неверная клиника, логин или пароль.');
+        }
         const snapshot=await store.transact(s=>{identity.ensure(s);return {count:identity.currentFailures(s,d.login).length,user:Object.values(s.staffUsers).find(u=>u.login.toLowerCase()===d.login.toLowerCase())||null};});
         if(snapshot.count>=10)return fail(res,429,'Слишком много попыток. Подождите минуту.');
         const verified=await identity.passwordMatches(d.password,snapshot.user?.password||{salt:'00000000000000000000000000000000',hash:'0'.repeat(64)});
@@ -212,8 +221,9 @@ function createServer(options={}) {
         return r?json(res,200,r):fail(res,401,'Неверная клиника, логин или пароль.');
       }
       const token=(req.headers.authorization||'').replace(/^Bearer /,'');let actor;
-      const tx=fn=>testOrganizations
-        ?testOrganizations.transactByToken(token,(s,u)=>{actor=u;return fn(s,u);}).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
+      const scoped=tenantStore||testOrganizations;
+      const tx=fn=>scoped
+        ?scoped.transactByToken(token,(s,u)=>{actor=u;return fn(s,u);}).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
         :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');actor=u;return fn(s,u);});
       await tx(()=>null);
       if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>identity.publicUser(u)));
@@ -306,6 +316,7 @@ function createServer(options={}) {
           const items=await tx((s,u)=>manual.list(s,u).tasks.filter(t=>!t.done&&t.assigneeUserId===u.id).map(t=>({id:t.id,title:t.title,patientId:t.patientId,patient:t.patient,dueAt:t.dueAt,due:t.due})).slice(0,100));
           return json(res,200,{type:'tasks',items});
         }
+        if(tenantStore)return fail(res,503,'Обработка переписки ИИ пока недоступна в многоклиническом режиме.');
         if(typeof d.chatId!=='string'||!/^\-?\d{1,20}$/.test(d.chatId))return fail(res,400,'Для пересказа или задачи сначала откройте Telegram-диалог.');
         if(ai.configError)return fail(res,503,ai.configError);
         const capture=await tx((s,u)=>{const c=s.conversations[d.chatId];if(!c)return error(404,'Диалог не найден.');if(!c.messages.length)return error(400,'В выбранном диалоге пока нет сообщений.');
@@ -358,6 +369,7 @@ function createServer(options={}) {
       }
       const match=pathname.match(/^\/api\/telegram\/conversations\/(-?\d{1,20})(?:\/(patient|send|take|resume|assign))?$/);if(!match)return fail(res,404,'Не найдено');
       const id=match[1],action=match[2];
+      if(tenantStore&&req.method==='POST'&&['send','resume'].includes(action))return fail(res,503,'Отправка и автоответ пока недоступны в многоклиническом режиме.');
       let testChatBotReady=false;
       if(testSimulatedAuto&&((req.method==='GET'&&!action)||(req.method==='POST'&&action==='resume'))){
         try{const orgId=await testOrganizations.organizationForToken(token);testChatBotReady=!!await testBots.credentials(orgId);}

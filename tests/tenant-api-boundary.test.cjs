@@ -1,0 +1,43 @@
+'use strict';
+// Direct handler tests with synthetic in-memory adapters: no listening server,
+// actual PostgreSQL or external network. This is not a production isolation test.
+const {test}=require('node:test'),assert=require('node:assert/strict'),{Readable}=require('node:stream');
+const {createServer}=require('../src/app');const identity=require('../src/workflow/identity');const manual=require('../src/workflow/manual-records');
+function request(server,url,method='GET',data,token=''){
+ const req=Readable.from(data?[Buffer.from(JSON.stringify(data))]:[]);req.method=method;req.url=url;req.headers=token?{authorization:'Bearer '+token}:{};req.socket={remoteAddress:'unit'};
+ return new Promise((resolve,reject)=>{const res={status:0,setHeader(){},writeHead(status){this.status=status;},end(body){try{resolve({status:this.status,data:JSON.parse(body)});}catch(e){reject(e);}}};Promise.resolve(server.listeners('request')[0](req,res)).catch(reject);});
+}
+function fixtures(){
+ const make=(login,name,id,chatText)=>{const state={updates:[],conversations:{'42':{id:'42',name:'Тест',messages:[{id:'1',direction:'in',text:chatText}] }},sends:{},jobs:[]};const created=identity.bootstrap(state,{login,name},{salt:'0'.repeat(32),hash:'0'.repeat(64)});const actor=state.staffUsers[created.user.id];
+  const record={name,phone:id==='p_'+'a'.repeat(32)?'111':'222',stageNum:1,history:[]};assert.equal(manual.save(state,'patient',id,{expectedVersion:null,record},actor).status,200);return {state,token:created.token,user:created.user};};
+ const aid='p_'+'a'.repeat(32),bid='p_'+'b'.repeat(32),a=make('one','Клиника Один',aid,'Сообщение Один'),b=make('two','Клиника Два',bid,'Сообщение Два');
+ b.state.conversations['99']={id:'99',name:'Чужой диалог',messages:[]};a.state.aiSettingsVersions=[{version:1,config:{facts:{name:'Один'}}}];b.state.aiSettingsVersions=[{version:1,config:{facts:{name:'Два'}}}];
+ let directCalls=0,networkCalls=0;const store={ready:Promise.resolve(),kind:'synthetic',async check(){},async close(){},async transact(){directCalls++;throw Error('unscoped');},async login(login,password,name){return login==='one'&&password==='pass'&&name==='Один'?{status:200,user:a.user,token:a.token}:{status:401};},async transactByToken(token,fn){const target=[a,b].find(x=>x.token===token);if(!target)throw Error('unauthorized');const next=structuredClone(target.state),user=identity.resolve(next,token);if(!user)throw Error('unauthorized');const result=fn(next,user);target.state=next;return result;}};
+ return {a,b,aid,bid,store,directCalls:()=>directCalls,networkCalls:()=>networkCalls,fetch:async()=>{networkCalls++;throw Error('unexpected_network');}};
+}
+test('tenant API resolves scope from session and blocks global integrations',async()=>{
+ const f=fixtures(),server=createServer({tenantStore:f.store,env:{STAFF_PASSWORD_VAULT_KEY:'a1'.repeat(32)},fetch:f.fetch});try{
+ assert.equal((await request(server,'/health')).status,200);const status=await request(server,'/api/auth/status');assert.equal(status.data.clinicNameRequired,true);assert(!status.data.registrationAvailable);
+ assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass'})).status,400);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'wrong'})).status,401);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'Один'})).status,200);
+ assert.equal((await request(server,'/api/auth/register','POST',{})).status,503);assert.equal((await request(server,'/api/auth/bootstrap','POST',{})).status,403);assert.equal((await request(server,'/api/telegram/webhook','POST',{})).status,503);assert.equal((await request(server,'/api/setup-webhook','POST',{},f.a.token)).status,503);
+ assert.equal((await request(server,'/api/manual')).status,401);
+ const one=await request(server,'/api/manual?clinic_id=other','GET',null,f.a.token),two=await request(server,'/api/manual?clinic_id=other','GET',null,f.b.token);assert.deepEqual(one.data.patients.map(x=>x.id),[f.aid]);assert.deepEqual(two.data.patients.map(x=>x.id),[f.bid]);
+ assert.equal((await request(server,'/api/manual/patients/'+f.bid,'PUT',{clinic_id:'other',expectedVersion:1,record:{name:'Попытка',phone:'123',stageNum:1,history:[]}},f.a.token)).status,409);
+ assert.equal((await request(server,'/api/telegram/conversations/99','GET',null,f.a.token)).status,404);
+ assert.equal((await request(server,'/api/telegram/conversations/42','GET',null,f.a.token)).data.messages[0].text,'Сообщение Один');assert.equal((await request(server,'/api/telegram/conversations/42','GET',null,f.b.token)).data.messages[0].text,'Сообщение Два');
+ assert.deepEqual((await request(server,'/api/staff','GET',null,f.a.token)).data.map(x=>x.name),['Клиника Один']);
+ assert.equal((await request(server,'/api/manage/staff/'+f.b.user.id,'POST',{active:false},f.a.token)).status,404);assert.equal(f.b.state.staffUsers[f.b.user.id].active,true);
+ const audit=await request(server,'/api/manage/audit','GET',null,f.a.token);assert(!JSON.stringify(audit.data).includes('Клиника Два'));
+ const search=await request(server,'/api/patients/search?q='+encodeURIComponent('Клиника Два'),'GET',null,f.a.token);assert.deepEqual(search.data.items,[]);
+ const taskId='t_'+'c'.repeat(32),foreignTask=await request(server,'/api/manual/tasks/'+taskId,'PUT',{expectedVersion:null,record:{title:'Test',patientId:f.bid}},f.a.token);assert.equal(foreignTask.status,400);
+ assert.equal((await request(server,'/api/manage/staff-credentials','GET',null,f.a.token)).status,200);
+ assert.equal((await request(server,'/api/manage/ai-settings','GET',null,f.a.token)).data.current.config.facts.name,'Один');assert.equal((await request(server,'/api/manage/ai-settings','GET',null,f.b.token)).data.current.config.facts.name,'Два');
+ assert.equal((await request(server,'/api/telegram/conversations/42/send','POST',{requestId:'a'.repeat(32),text:'hello'},f.a.token)).status,503);assert.equal((await request(server,'/api/telegram/conversations/42/resume','POST',{},f.a.token)).status,503);
+ assert.equal((await request(server,'/api/assistant/command','POST',{text:'перескажи диалог',chatId:'42'},f.a.token)).status,503);
+ assert.equal(f.directCalls(),0);assert.equal(f.networkCalls(),0);
+ await request(server,'/api/auth/logout','POST',{},f.a.token);assert.equal((await request(server,'/api/manual','GET',null,f.a.token)).status,401);assert.equal((await request(server,'/api/manual','GET',null,f.b.token)).status,200);
+ }finally{server.emit('close');}
+});
+test('tenant mode rejects global bot, global webhook and simulated adapters',()=>{
+ const f=fixtures();for(const options of [{tenantStore:f.store,env:{TELEGRAM_BOT_TOKEN:'fake'}},{tenantStore:f.store,env:{TELEGRAM_WEBHOOK_SECRET:'fake'}},{tenantStore:f.store,env:{AI_AUTO_REPLY:'true'}},{tenantStore:f.store,testStore:{},env:{}},{tenantStore:f.store,testOrganizations:{},env:{}}])assert.throws(()=>createServer(options),/unsafe_tenant_configuration/);
+});
