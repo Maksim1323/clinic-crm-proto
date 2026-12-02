@@ -23,3 +23,18 @@ test('session lookup uses only a token hash and resolves actor in the locked cli
  await assert.rejects(store.transactByToken(made.token,async()=>null),/async_transaction_forbidden/);assert(pool.queries.some(([sql])=>sql==='ROLLBACK'));
  state.staffSessions[identity.hash(made.token)].expiresAt=Date.now()-1;const expired=createTenantStore(sessionPool(state,made.token));await assert.rejects(expired.transactByToken(made.token,()=>null),/unauthorized/);
 });
+
+test('unchanged reads do not rewrite tenant payload or session indexes',async()=>{
+ const state={updates:[],conversations:{},sends:{},jobs:[]},made=identity.bootstrap(state,{login:'manager',name:'Manager'},{salt:'0'.repeat(32),hash:'0'.repeat(64)}),pool=sessionPool(state,made.token),store=createTenantStore(pool);
+ assert.equal(await store.transactByToken(made.token,(_s,u)=>u.role),'manager');
+ assert(!pool.queries.some(([q])=>/^(UPDATE|DELETE|INSERT) /.test(q)));
+ await store.transactByToken(made.token,s=>{s.note='edited';});
+ assert.equal(pool.queries.filter(([q])=>q.startsWith('UPDATE crm_tenant.organizations')).length,1);
+ assert(!pool.queries.some(([q])=>/^(INSERT|DELETE) FROM crm_tenant\.(sessions|logins)/.test(q)||q.startsWith('INSERT INTO crm_tenant.sessions')||q.startsWith('INSERT INTO crm_tenant.logins')));
+});
+test('changing a login updates only dependent index entries in foreign-key-safe order',async()=>{
+ const state={updates:[],conversations:{},sends:{},jobs:[]},made=identity.bootstrap(state,{login:'manager',name:'Manager'},{salt:'0'.repeat(32),hash:'0'.repeat(64)}),pool=sessionPool(state,made.token),store=createTenantStore(pool);
+ await store.transactByToken(made.token,(_s,u)=>{u.login='renamed';});
+ const writes=pool.queries.map(([q])=>q).filter(q=>/^(INSERT|DELETE) /.test(q));
+ assert.equal(writes.length,4);assert.match(writes[0],/^DELETE FROM crm_tenant.sessions/);assert.match(writes[1],/^DELETE FROM crm_tenant.logins/);assert.match(writes[2],/^INSERT INTO crm_tenant.logins/);assert.match(writes[3],/^INSERT INTO crm_tenant.sessions/);
+});

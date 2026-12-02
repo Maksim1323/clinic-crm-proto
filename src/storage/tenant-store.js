@@ -25,6 +25,7 @@ function indexes(s){
   if(!HASH.test(hash)||!session||!USER.test(session.userId)||!s.staffUsers[session.userId]||!Number.isSafeInteger(session.expiresAt))throw Error('invalid_tenant_session');
   sessions.push([hash,session.userId]);
  }
+ logins.sort((a,b)=>a[0].localeCompare(b[0]));sessions.sort((a,b)=>a[0].localeCompare(b[0]));
  return {logins,sessions};
 }
 async function transaction(pool,fn){
@@ -54,22 +55,26 @@ async function initializeTenantSchema(pool,expectedDatabase){
   await c.query('INSERT INTO crm_tenant.schema_version(id,version) VALUES(1,1)');
  });
 }
-async function syncIndexes(c,id,state){
- const values=indexes(state);
- await c.query('DELETE FROM crm_tenant.sessions WHERE organization_id=$1',[id]);
- await c.query('DELETE FROM crm_tenant.logins WHERE organization_id=$1',[id]);
- for(const [login,uid] of values.logins.sort((a,b)=>a[0].localeCompare(b[0])))await c.query('INSERT INTO crm_tenant.logins(login,organization_id,user_id) VALUES($1,$2,$3)',[login,id,uid]);
- for(const [hash,uid] of values.sessions.sort((a,b)=>a[0].localeCompare(b[0])))await c.query('INSERT INTO crm_tenant.sessions(token_hash,organization_id,user_id) VALUES($1,$2,$3)',[hash,id,uid]);
+// Maintain only changed keys. The caller holds the organization's row lock.
+// Delete dependent sessions before changing login rows to satisfy the FK.
+async function syncIndexes(c,id,before,after){
+ const oldLogin=new Map(before.logins),newLogin=new Map(after.logins),oldSession=new Map(before.sessions),newSession=new Map(after.sessions);
+ const changedUsers=new Set();
+ for(const [login,uid] of before.logins)if(newLogin.get(login)!==uid)changedUsers.add(uid);
+ for(const [hash,uid] of before.sessions)if(newSession.get(hash)!==uid||changedUsers.has(uid))await c.query('DELETE FROM crm_tenant.sessions WHERE token_hash=$1 AND organization_id=$2',[hash,id]);
+ for(const [login,uid] of before.logins)if(newLogin.get(login)!==uid)await c.query('DELETE FROM crm_tenant.logins WHERE login=$1 AND organization_id=$2',[login,id]);
+ for(const [login,uid] of after.logins)if(oldLogin.get(login)!==uid)await c.query('INSERT INTO crm_tenant.logins(login,organization_id,user_id) VALUES($1,$2,$3)',[login,id,uid]);
+ for(const [hash,uid] of after.sessions)if(oldSession.get(hash)!==uid||changedUsers.has(uid))await c.query('INSERT INTO crm_tenant.sessions(token_hash,organization_id,user_id) VALUES($1,$2,$3)',[hash,id,uid]);
 }
 function createTenantStore(pool){
  if(!pool||typeof pool.connect!=='function'||typeof pool.query!=='function')throw Error('tenant_pool_required');
  async function create(id,name,state){
   if(!ORG.test(id)||typeof name!=='string'||!name.trim()||name.length>120)throw Error('invalid_organization');
-  indexes(state);
+  const after=indexes(state);
   return transaction(pool,async c=>{
    const saved=await c.query('INSERT INTO crm_tenant.organizations(id,name,payload) VALUES($1,$2,$3::jsonb) RETURNING payload',[id,name.trim(),JSON.stringify(state)]);
    if(saved.rowCount!==1||!isDeepStrictEqual(state,saved.rows[0].payload))throw Error('tenant_roundtrip_mismatch');
-   await syncIndexes(c,id,state);
+   await syncIndexes(c,id,{logins:[],sessions:[]},after);
   });
  }
  async function transact(id,fn){
@@ -79,11 +84,13 @@ function createTenantStore(pool){
    const state=validState(r.rows[0].payload);
    const exact=await c.query('SELECT payload=$2::jsonb AS same FROM crm_tenant.organizations WHERE id=$1',[id,JSON.stringify(state)]);
    if(exact.rowCount!==1||exact.rows[0].same!==true)throw Error('tenant_roundtrip_mismatch');
+   const beforeState=structuredClone(state),before=indexes(state);
    const value=fn(state);if(value&&typeof value.then==='function')throw Error('async_transaction_forbidden');
-   indexes(state);
+   const after=indexes(state);
+   if(isDeepStrictEqual(state,beforeState))return value;
    const saved=await c.query('UPDATE crm_tenant.organizations SET payload=$2::jsonb,revision=revision+1 WHERE id=$1 RETURNING payload',[id,JSON.stringify(state)]);
    if(saved.rowCount!==1||!isDeepStrictEqual(state,saved.rows[0].payload))throw Error('tenant_roundtrip_mismatch');
-   await syncIndexes(c,id,state);return value;
+   if(!isDeepStrictEqual(before,after))await syncIndexes(c,id,before,after);return value;
   });
  }
  async function transactByToken(token,fn){
