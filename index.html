@@ -370,6 +370,15 @@
   </div></div>
   <div class="modal-bg" id="crm-ai-modal" onclick="if(event.target===this)crmCloseAiSettings()"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="crm-ai-title">
     <h3 id="crm-ai-title">Настройки ИИ</h3><p style="font-size:12px;color:#64748b;margin:8px 0">Только управляющий. Неизменяемые ограничения и серверные правила всегда имеют приоритет. Это тестовый прототип.</p>
+    <section id="bot-settings" hidden aria-labelledby="bot-settings-title">
+      <h3 id="bot-settings-title" style="margin:14px 0 6px">Telegram</h3>
+      <p style="font-size:12px;color:#b45309">Локальная имитация: настоящие боты не подключаются. Не вводите настоящие токены.</p>
+      <div class="form-field"><label for="bot-settings-token">Тестовый токен</label><input id="bot-settings-token" type="password" autocomplete="off" maxlength="150" /></div>
+      <p id="bot-settings-status" role="status" style="font-size:12px;margin-top:8px"></p><p id="bot-settings-error" role="alert" style="font-size:12px;color:#e11d48"></p>
+      <div class="modal-actions"><button type="button" id="bot-settings-save" onclick="crmSaveTestBot()" disabled>Сохранить</button></div>
+      <label class="form-check"><input id="bot-settings-confirm" type="checkbox" /> Подтверждаю настройку тестового webhook</label>
+      <div class="modal-actions"><button type="button" id="bot-settings-webhook" onclick="crmActivateTestWebhook()" disabled>Настроить webhook</button></div>
+    </section>
     <details><summary>Неизменяемые ограничения</summary><p style="font-size:12px;color:#64748b">ИИ не ставит диагнозы и не назначает лечение, не выдумывает цену и наличие времени, не подтверждает запись. Медицинские и сложные вопросы передаются сотруднику. Отключить эти правила здесь нельзя.</p></details>
     <h3 style="margin:14px 0 8px">Поведение и сведения клиники</h3><div class="form-grid" id="ai-config-fields">
       <div class="form-field"><label for="ai-style">Стиль</label><select id="ai-style"><option value="friendly">Дружелюбный и краткий</option><option value="neutral">Нейтральный и краткий</option><option value="formal">Вежливый официальный</option></select></div>

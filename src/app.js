@@ -39,6 +39,8 @@ function createServer(options={}) {
   // activate tenant auto-reply. Never accept a real global Telegram token here.
   const testSimulatedAuto=options.testSimulatedAutoReply===true;
   if(testSimulatedAuto&&(!testOrganizations||!testBots||!autoEnabled||tg))throw Error('invalid_test_ai_simulation');
+  const simulatedWebhook=options.testSimulatedWebhook||null;
+  if(simulatedWebhook&&(!testSimulatedAuto||typeof simulatedWebhook.activate!=='function'))throw Error('invalid_test_webhook_simulation');
   if(testOrganizations&&autoEnabled&&!testSimulatedAuto)throw Error('experimental_ai_queue_disabled');
   const aiFetch=config.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
   const ai=createAI(config,aiFetch===callFetch?external:createExternalClient(aiFetch),aiFetch);
@@ -186,7 +188,7 @@ function createServer(options={}) {
         const result=await store.transact(state=>processTelegramUpdate(state,u));schedule();return json(res,result.status,result.data);
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
-      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{})});}
+      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{}),...(simulatedWebhook?{testBotSettingsAvailable:true}:{})});}
       // The endpoint exists only in the explicitly injected local test mode.
       if(testOrganizations&&req.method==='POST'&&pathname==='/api/auth/register'){
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const result=await testOrganizations.register(await body(req));
@@ -220,7 +222,19 @@ function createServer(options={}) {
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');
         const d=await body(req);if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).length!==1||typeof d.botToken!=='string')return fail(res,400,'Проверьте данные бота.');
         try{await testBots.connectForToken(token,d.botToken);return json(res,200,{connected:true});}
-        catch(e){if(e.message==='unauthorized')return fail(res,401,'Сессия закончилась. Войдите снова.');if(e.message==='forbidden')return fail(res,403,'Только управляющий.');if(e.message==='invalid_bot'||e.message==='bot_verification_failed')return fail(res,400,'Не удалось проверить бота.');if(e.message==='bot_already_connected')return fail(res,409,'Этот бот уже подключён к другой клинике.');if(e.message==='bot_send_pending')return fail(res,409,'Сначала проверьте ожидающие или неизвестные отправки.');if(e.message==='webhook_result_unresolved')return fail(res,409,'Результат настройки webhook ещё не подтверждён.');throw e;}
+        catch(e){if(e.message==='unauthorized')return fail(res,401,'Сессия закончилась. Войдите снова.');if(e.message==='forbidden')return fail(res,403,'Только управляющий.');if(e.message==='invalid_bot'||e.message==='bot_verification_failed')return fail(res,400,'Не удалось проверить бота.');if(e.message==='bot_already_connected')return fail(res,409,'Этот бот уже подключён к другой клинике.');if(e.message==='bot_send_pending')return fail(res,409,'Сначала проверьте ожидающие или неизвестные отправки.');if(e.message==='webhook_result_unresolved')return fail(res,409,'Результат настройки webhook ещё не подтверждён.');if(e.message==='webhook_cutover_required')return fail(res,409,'Замена работающего бота пока недоступна: требуется безопасное переключение.');throw e;}
+      }
+      if(simulatedWebhook&&pathname==='/api/telegram/test-webhook'){
+        try{
+          if(req.method==='GET')return json(res,200,await testBots.statusForToken(token));
+          if(req.method==='POST'){
+            if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');
+            const d=await body(req);if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).length!==1||d.confirmed!==true)return fail(res,400,'Подтвердите настройку.');
+            // Fixed synthetic target; never accept an arbitrary client URL.
+            return json(res,200,await simulatedWebhook.activate(token,'https://example.invalid',true));
+          }
+          return fail(res,405,'Метод не поддерживается');
+        }catch(e){if(e.message==='unauthorized')return fail(res,401,'Сессия закончилась. Войдите снова.');if(e.message==='forbidden')return fail(res,403,'Только управляющий.');if(e.message==='bot_not_connected')return fail(res,409,'Сначала сохраните тестового бота.');if(e.message==='bot_send_pending'||e.message==='webhook_result_unresolved')return fail(res,409,'Результат предыдущей операции неизвестен; повтор заблокирован.');throw e;}
       }
       if(req.method==='POST'&&pathname==='/api/auth/password'){
         const d=await body(req);if(typeof d.currentPassword!=='string'||Buffer.byteLength(d.currentPassword)>512||typeof d.newPassword!=='string'||d.newPassword.length<8||Buffer.byteLength(d.newPassword)>512)return fail(res,400,'Новый пароль: не менее 8 символов.');

@@ -7,6 +7,12 @@ function createTelegram(external, token) {
   function setWebhook(url, secret) {
     return external(`https://api.telegram.org/bot${token}/setWebhook`, {url, secret_token:secret, allowed_updates:['message'], drop_pending_updates:false});
   }
-  return {send, setWebhook};
+  function getMe() {
+    return external(`https://api.telegram.org/bot${token}/getMe`, {});
+  }
+  function getWebhookInfo() {
+    return external(`https://api.telegram.org/bot${token}/getWebhookInfo`, {});
+  }
+  return {send, setWebhook, getMe, getWebhookInfo};
 }
 module.exports = {createTelegram};

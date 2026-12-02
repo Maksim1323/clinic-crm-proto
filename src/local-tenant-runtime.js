@@ -5,6 +5,7 @@ const {openExperimentalStore}=require('./storage/experimental-organization-store
 const {openExperimentalBots}=require('./storage/experimental-bot-registry');
 const {openExperimentalTenantAiSimulation}=require('./workflow/experimental-tenant-ai-simulation');
 const {openExperimentalTenantAiScheduler}=require('./workflow/experimental-tenant-ai-scheduler');
+const {openExperimentalWebhookSimulation}=require('./integrations/experimental-webhook-simulation');
 const {createServer}=require('./app');
 // Accept only this synthetic format. No actual token may be entered: a real
 // token can theoretically match the syntax, and this check cannot prove origin.
@@ -27,7 +28,8 @@ function createLocalTenantRuntime({databaseUrl,env=process.env,intervalMs=100}={
   const worker=openExperimentalTenantAiSimulation({store,bots,simulateAI:async()=>({action:'reply',reply:'Здравствуйте! Чем могу помочь?'}),simulateTelegram:async({token})=>{if(!TEST_TOKEN.test(token))throw Error('synthetic_bot_only');return {status:'sent',messageId:++messageId};}});
   scheduler=openExperimentalTenantAiScheduler({store,worker,intervalMs});
   const scoped={ready:Promise.resolve(),kind:'experimental-postgres',transact:async()=>{throw Error('unscoped_store_forbidden');},close:async()=>{}};
-  app=createServer({testStore:scoped,testOrganizations:store,testBots:bots,testSimulatedAutoReply:true,env:{AI_AUTO_REPLY:'true'},fetch:fakeFetch});
+  const webhook=openExperimentalWebhookSimulation({bots,simulateSetWebhook:async({token})=>{if(!TEST_TOKEN.test(token))throw Error('synthetic_bot_only');return {ok:true};}});
+  app=createServer({testStore:scoped,testOrganizations:store,testBots:bots,testSimulatedAutoReply:true,testSimulatedWebhook:webhook,env:{AI_AUTO_REPLY:'true'},fetch:fakeFetch});
   await app.ready;await new Promise((resolve,reject)=>{app.once('error',reject);app.listen(port,'127.0.0.1',()=>{app.off('error',reject);resolve();});});listening=true;scheduler.start();return app.address();
  }
  async function close(){

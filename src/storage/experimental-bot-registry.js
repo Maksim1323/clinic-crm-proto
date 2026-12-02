@@ -48,6 +48,9 @@ function openExperimentalBots({databaseUrl,key,verify}){
    const existing=await c.query('SELECT bot_id,revision,token_box,secret_box FROM crm_org_experiment.bots WHERE organization_id=$1 FOR UPDATE',[orgId]);
    const activation=await c.query('SELECT status FROM crm_org_experiment.webhook_attempts WHERE organization_id=$1 FOR UPDATE',[orgId]);
    if(['pending','unknown'].includes(activation.rows[0]?.status))throw Error('webhook_result_unresolved');
+   // A confirmed webhook needs a coordinated cutover; blindly changing the
+   // registry would strand the previous route. Keep the live mapping intact.
+   if(sessionToken!==undefined&&existing.rowCount&&activation.rows[0]?.status==='confirmed')throw Error('webhook_cutover_required');
    if(existing.rowCount){const row=existing.rows[0];unseal(key,orgId,row.bot_id,row.revision,'token',row.token_box);unseal(key,orgId,row.bot_id,row.revision,'secret',row.secret_box);}
    const revision=(existing.rows[0]?.revision||0)+1,route=crypto.randomBytes(24).toString('base64url'),secret=crypto.randomBytes(32).toString('base64url');
    const tokenBox=seal(key,orgId,match[1],revision,'token',token),secretBox=seal(key,orgId,match[1],revision,'secret',secret);
@@ -68,6 +71,17 @@ function openExperimentalBots({databaseUrl,key,verify}){
   await guard.transactByToken(sessionToken,(_s,u)=>{if(u.role!=='manager')throw Error('forbidden');});
   const orgId=await guard.organizationForToken(sessionToken);
   await connectInternal(orgId,token,sessionToken);return {connected:true};
+ }
+ // Return only connection state, never the route, credential, secret or bot ID.
+ async function statusForToken(sessionToken){
+  await ready;const id=await guard.organizationForToken(sessionToken),c=await pool.connect();try{
+   await c.query('BEGIN');const org=await c.query('SELECT payload FROM crm_org_experiment.organizations WHERE id=$1 FOR UPDATE',[id]);if(org.rowCount!==1)throw Error('unauthorized');
+   const actor=identity.resolve(org.rows[0].payload,sessionToken);if(!actor)throw Error('unauthorized');if(actor.role!=='manager')throw Error('forbidden');
+   const bot=await c.query('SELECT revision,route_id FROM crm_org_experiment.bots WHERE organization_id=$1 FOR UPDATE',[id]);
+   const attempt=await c.query('SELECT status,bot_revision,bot_route FROM crm_org_experiment.webhook_attempts WHERE organization_id=$1 FOR UPDATE',[id]);
+   const record=attempt.rows[0],active=bot.rows[0];const status=active&&record&&record.bot_revision===active.revision&&record.bot_route===active.route_id?record.status:'not_configured';
+   await c.query('COMMIT');return {connected:!!active,webhookStatus:status};
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
  // Reserve a webhook change BEFORE any external request. This local experiment
  // does not perform the request and never exposes credentials over HTTP.
@@ -126,6 +140,6 @@ function openExperimentalBots({databaseUrl,key,verify}){
   await ready;if(!ID.test(orgId))throw Error('invalid_bot');const r=await pool.query('SELECT * FROM crm_org_experiment.bots WHERE organization_id=$1',[orgId]);if(r.rowCount!==1)return null;
   const row=r.rows[0];return {token:unseal(key,orgId,row.bot_id,row.revision,'token',row.token_box),secret:unseal(key,orgId,row.bot_id,row.revision,'secret',row.secret_box),route:row.route_id,revision:row.revision};
  }
- return {ready,connect,connectForToken,beginWebhookForToken,finishWebhook,route,credentials,close:async()=>{await pool.end();await guard.close();}};
+ return {ready,connect,connectForToken,statusForToken,beginWebhookForToken,finishWebhook,route,credentials,close:async()=>{await pool.end();await guard.close();}};
 }
 module.exports={openExperimentalBots};
