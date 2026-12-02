@@ -713,3 +713,30 @@ test('handoff notice invalidated by a newer message is safely recalculated befor
  assert.deepEqual(await worker.runOnce('first'),{status:'sent'});assert.match(sent[0].text,/передан сотруднику/i);assert.doesNotMatch(sent[0].text,/как к вам обращаться|телефон/i);
  assert.deepEqual(await worker.runOnce('first'),{status:'sent'});const chat=await (await fetch(root+'/api/telegram/conversations/42',{headers:{authorization:'Bearer '+u.token}})).json();assert.equal(chat.mode,'waiting');assert.equal(chat.messages.filter(m=>m.author==='system').length,1);
 });
+
+test('local synthetic runtime rejects real credentials, Render and non-local databases',()=>{
+ const {createLocalTenantRuntime}=require('../src/local-tenant-runtime'),base={CRM_LOCAL_SYNTHETIC_ONLY:'yes'};
+ for(const env of [{},{...base,RENDER:'true'},{...base,TELEGRAM_BOT_TOKEN:'real-secret'},{...base,GEMINI_API_KEY:'real-secret'},{...base,GIGACHAT_AUTH_KEY:'real-secret'},{...base,OPENAI_API_KEY:'real-secret'}])assert.throws(()=>createLocalTenantRuntime({databaseUrl:'postgresql://127.0.0.1/crm_org_test',env}),/synthetic_runtime_only/);
+ for(const databaseUrl of ['postgresql://remote.example/crm_org_test','postgresql://127.0.0.1/production','postgresql://127.0.0.1/crm_org_test?host=remote.example'])assert.throws(()=>createLocalTenantRuntime({databaseUrl,env:base}),/experimental_database_only/);
+});
+
+test('standalone local synthetic server supports two clinics and survives restart',{skip:!url,timeout:15000},async t=>{
+ const {spawn}=require('node:child_process'),{once}=require('node:events'),{openExperimentalBots}=require('../src/storage/experimental-bot-registry');
+ const guard=openExperimentalStore(url);await guard.ready;await guard.close();const pool=new Pool({connectionString:url});await pool.query('DROP SCHEMA IF EXISTS crm_org_experiment CASCADE');await pool.end();
+ const processes=new Set();t.after(()=>{for(const child of processes)child.kill('SIGKILL');});
+ async function launch(){
+  const child=spawn(process.execPath,['scripts/local-tenant-server.js'],{cwd:require('node:path').join(__dirname,'..'),env:{PATH:process.env.PATH,DATABASE_URL:url,CRM_LOCAL_SYNTHETIC_ONLY:'yes',PORT:'0'},stdio:['ignore','pipe','pipe']});processes.add(child);let stderr='',output='';child.stderr.on('data',b=>{stderr+=b;});
+  const base=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('startup_timeout')),5000);child.once('exit',()=>{clearTimeout(timer);reject(Error('process_exited: '+stderr));});child.stdout.on('data',b=>{output+=b;const match=output.match(/http:\/\/127\.0\.0\.1:(\d+)/);if(match){clearTimeout(timer);resolve('http://127.0.0.1:'+match[1]);}});});return {child,base};
+ }
+ async function stop(child){child.kill('SIGTERM');const [code]=await once(child,'exit');processes.delete(child);assert.equal(code,0);}
+ let runtime=await launch();async function req(path,{method='GET',token,data,hook}={}){const r=await fetch(runtime.base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(hook?{'x-telegram-bot-api-secret-token':hook}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};}
+ const register=(login,name)=>req('/api/auth/register',{method:'POST',data:{organizationName:name,login,name:'Управляющий',password:'test-password'}});const [a,b]=await Promise.all([register('standalone_a','Первая'),register('standalone_b','Вторая')]);assert.equal(a.status,200);assert.equal(b.status,200);
+ const tokenA=a.data.token,tokenB=b.data.token,botA='900001:test_'+'a'.repeat(30),botB='900002:test_'+'b'.repeat(30);
+ assert.equal((await req('/api/telegram/test-bot',{method:'POST',token:tokenA,data:{botToken:'123456:'+'a'.repeat(35)}})).status,400,'a real-looking Telegram token must be refused');
+ assert.equal((await req('/api/telegram/test-bot',{method:'POST',token:tokenA,data:{botToken:botA}})).status,200);assert.equal((await req('/api/telegram/test-bot',{method:'POST',token:tokenB,data:{botToken:botB}})).status,200);
+ const store=openExperimentalStore(url);await store.ready;t.after(()=>store.close());const bots=openExperimentalBots({databaseUrl:url,key:Buffer.alloc(32,0x73),verify:async()=>({})});await bots.ready;t.after(()=>bots.close());const orgA=await store.organizationForToken(tokenA),orgB=await store.organizationForToken(tokenB),ca=await bots.credentials(orgA),cb=await bots.credentials(orgB);
+ const hook=(c,text)=>req('/api/telegram/webhook/'+c.route,{method:'POST',hook:c.secret,data:{update_id:10,message:{message_id:10,chat:{id:42,type:'private'},text}}});assert.equal((await hook(ca,'Сообщение первой')).status,200);assert.equal((await hook(cb,'Сообщение второй')).status,200);
+ const deadline=Date.now()+4000;let chatA,chatB;do{chatA=await req('/api/telegram/conversations/42',{token:tokenA});chatB=await req('/api/telegram/conversations/42',{token:tokenB});if(chatA.data.messages?.length===2&&chatB.data.messages?.length===2)break;await new Promise(r=>setTimeout(r,20));}while(Date.now()<deadline);
+ assert.deepEqual(chatA.data.messages.map(x=>x.text),['Сообщение первой','Здравствуйте! Чем могу помочь?']);assert.deepEqual(chatB.data.messages.map(x=>x.text),['Сообщение второй','Здравствуйте! Чем могу помочь?']);
+ await stop(runtime.child);runtime=await launch();const logged=await req('/api/auth/login',{method:'POST',data:{login:'standalone_a',password:'test-password'}});assert.equal(logged.status,200);assert.deepEqual((await req('/api/telegram/conversations/42',{token:logged.data.token})).data.messages.map(x=>x.text),['Сообщение первой','Здравствуйте! Чем могу помочь?']);assert.equal((await bots.credentials(orgB)).token,botB);await stop(runtime.child);
+});
