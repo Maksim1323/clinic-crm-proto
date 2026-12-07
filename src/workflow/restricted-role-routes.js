@@ -25,6 +25,9 @@ function allowed(role,method,path){
  }
  return false;
 }
+// Staff account configuration is not a patient-data DTO: personal card display
+// settings can contain patient and chat references, even for a manager.
+function staffAccount(user){return {id:user.id,login:user.login,name:user.name,role:user.role,active:user.active,passwordRevision:user.passwordRevision||null};}
 function operatorTask(task){return {id:task.id,title:task.title,dueAt:task.dueAt||null,due:task.due||'без срока',done:!!task.done,version:task.version};}
 function operatorConversation(c,user,autoEnabled,waitingAiActive){return {id:c.id,name:c.name,messages:c.messages.map(m=>({id:m.id,direction:m.direction,text:m.text,at:m.at,author:m.author})),mode:c.mode||'ai',handoff:c.handoff?{reason:c.handoff.reason||'',summary:c.handoff.summary||'',at:c.handoff.at||null}:null,autoEnabled,waitingAiActive,user:{id:user.id,name:user.name,role:user.role}};}
-module.exports={allowed,operatorTask,operatorConversation};
+module.exports={allowed,staffAccount,operatorTask,operatorConversation};
