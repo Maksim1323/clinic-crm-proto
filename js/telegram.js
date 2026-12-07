@@ -251,14 +251,14 @@
   };
   window.crmForgetSession=function(){if(!adminToken)adminToken=readSession();window.tgLogout();};
   const roleLabel={administrator:'Администратор',curator:'Куратор',manager:'Управляющий'};
-  const staffDrafts=new Map();let staffSaved=false,staffPending=null,staffWindowVersion=0,staffLoadSequence=0,auditSequence=0,staffVaultReady=false;
+  const staffDrafts=new Map();let staffSaved=false,staffPending=null,staffWindowVersion=0,staffLoadSequence=0,auditSequence=0,staffVaultReady=false,staffHashOnly=false;
   function lockStaffPending(locked){el('crm-staff-list').inert=locked;el('staff-name').disabled=locked;el('staff-role').disabled=locked;el('staff-download').disabled=locked;}
   function secureHex(bytes){if(!window.crypto?.getRandomValues)throw Error('Для создания сотрудника откройте сайт по HTTPS.');const out=new Uint8Array(bytes);window.crypto.getRandomValues(out);return Array.from(out,b=>b.toString(16).padStart(2,'0')).join('');}
   window.crmCloseStaff=()=>{++staffWindowVersion;++staffLoadSequence;++auditSequence;el('crm-audit-list').hidden=true;el('crm-audit-list').textContent='';el('crm-audit-toggle').setAttribute('aria-expanded','false');staffDrafts.clear();staffSaved=false;el('staff-save').classList.remove('save-confirmed');lockStaffPending(false);el('crm-staff-list').replaceChildren();el('crm-staff-modal').classList.remove('open');};
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&el('crm-staff-modal').classList.contains('open')&&!el('staff-save').disabled){event.preventDefault();window.crmCloseStaff();el('crm-staff-btn').focus();}});
   window.crmOpenStaff=async function(){
     el('crm-staff-modal').classList.add('open');el('staff-error').textContent='';const version=staffWindowVersion,sequence=++staffLoadSequence;
-    try{const data=await api('/api/manage/staff');if(version!==staffWindowVersion||sequence!==staffLoadSequence||!el('crm-staff-modal').classList.contains('open'))return;staffVaultReady=!!data.vaultReady;const box=el('crm-staff-list');box.replaceChildren();
+    try{const data=await api('/api/manage/staff');if(version!==staffWindowVersion||sequence!==staffLoadSequence||!el('crm-staff-modal').classList.contains('open'))return;staffVaultReady=!!data.vaultReady;staffHashOnly=data.hashOnlyPasswords===true;const box=el('crm-staff-list');box.replaceChildren();
       const existing=new Set(data.users.map(u=>u.id));for(const id of staffDrafts.keys())if(!existing.has(id)){staffDrafts.delete(id);}
       data.users.forEach(user=>{
         let draft=staffDrafts.get(user.id);if(!draft){draft={role:user.role,expectedRole:user.role,password:'',expectedPasswordRevision:user.passwordRevision||null};staffDrafts.set(user.id,draft);}else{if(draft.role===draft.expectedRole){draft.role=user.role;draft.expectedRole=user.role;}if(!draft.password)draft.expectedPasswordRevision=user.passwordRevision||null;}
@@ -291,7 +291,7 @@
       let result;try{result=await api('/api/manage/staff-batch','POST',pending);}finally{if(modal)modal.inert=false;}
       if(session!==sessionVersion)return;staffPending=null;lockStaffPending(false);
       if(result.created&&pending.create)newStaffCredentials.set(result.created.id,{password:pending.create.password,revision:result.created.passwordRevision});
-      for(const user of result.updated){const draft=staffDrafts.get(user.id),sent=pending.changes.find(x=>x.id===user.id);if(!draft||!sent)continue;if(sent.password)newStaffCredentials.delete(user.id);if(sent.password===draft.password)draft.password='';draft.expectedRole=user.role;draft.expectedPasswordRevision=user.passwordRevision||null;}
+      for(const user of result.updated){const draft=staffDrafts.get(user.id),sent=pending.changes.find(x=>x.id===user.id);if(!draft||!sent)continue;if(sent.password){if(staffHashOnly)newStaffCredentials.set(user.id,{password:sent.password,revision:user.passwordRevision});else newStaffCredentials.delete(user.id);}if(sent.password===draft.password)draft.password='';draft.expectedRole=user.role;draft.expectedPasswordRevision=user.passwordRevision||null;}
       if(pending.create&&el('staff-name').value.trim()===pending.create.name)el('staff-name').value='';
       if(result.selfChanged){window.tgLogout();el('crm-login-error').textContent='Данные учётной записи изменены. Войдите снова.';return;}
       if(version!==staffWindowVersion)return;staffSaved=true;button.classList.add('save-confirmed');await window.crmOpenStaff();if(session===sessionVersion&&version===staffWindowVersion)await window.crmRefreshManual();window.crmUiState?.capture();
@@ -305,7 +305,7 @@
   };
   window.crmDownloadStaff=async function(){
     const button=el('staff-download');if(button.disabled)return;button.disabled=true;el('staff-error').textContent='';
-    try{const data=await api('/api/manage/staff-credentials');const rows=data.users.map(u=>[u.name,roleLabel[u.role]||u.role,u.login,u.exportPassword||'',u.active?'Активен':'Отключён']);const missing=data.users.filter(u=>u.exportPassword===null).length;if(missing)el('staff-error').textContent='Не найдены действующие пароли: '+missing+'. Задайте новые пароли этим сотрудникам.';
+    try{const data=await api('/api/manage/staff-credentials');const rows=data.users.map(u=>{const credential=newStaffCredentials.get(u.id);const password=data.hashOnlyPasswords&&credential?.revision===u.passwordRevision?credential.password:u.exportPassword||'';return [u.name,roleLabel[u.role]||u.role,u.login,password,u.active?'Активен':'Отключён'];});const missing=rows.filter(row=>!row[3]).length;if(missing)el('staff-error').textContent=data.hashOnlyPasswords?'Пароли доступны только до выхода или обновления страницы. Для остальных сотрудников задайте новые.':'Не найдены действующие пароли: '+missing+'. Задайте новые пароли этим сотрудникам.';
       const bytes=window.crmStaffWorkbook(rows),url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),link=document.createElement('a');link.href=url;link.download='sotrudniki.xlsx';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(e){el('staff-error').textContent=e.message;}finally{button.disabled=false;}
   };
