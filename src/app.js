@@ -7,8 +7,9 @@ const {createExternalClient}=require('./integrations/http-client');
 const {createAI}=require('./integrations/ai');
 const {createGigachatFetch}=require('./integrations/gigachat-transport');
 const {createTelegram}=require('./integrations/telegram');
-const {initial,context,shortContext,trigger,riskyOutput,aiFailureReason}=require('./workflow/triage');
+const {initial,context,shortContext,trigger,bookingQuestion,riskyOutput,aiFailureReason}=require('./workflow/triage');
 const {routeIntake}=require('./workflow/intake');
+const {ensureBookingChangeTask}=require('./workflow/booking-change-task');
 const {WAITING_FALLBACK,emergency,safetyReply}=require('./workflow/waiting');
 const {queueHandoffNotice}=require('./workflow/handoff-notice');
 const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('./workflow/patient-autofill');
@@ -23,21 +24,30 @@ const telegramPatient=require('./workflow/telegram-patient');
 const personalCardVisibility=require('./workflow/personal-card-visibility');
 const restrictedRoles=require('./workflow/restricted-role-routes');
 const managementOverview=require('./workflow/management-overview');
+const managementFinance=require('./workflow/management-finance');
 const {isDeepStrictEqual}=require('node:util');
 
 function createServer(options={}) {
   const env=options.env||process.env, callFetch=options.fetch||global.fetch;
   // Test-only explicit injection; ordinary startup still uses legacy storage.
   const hashOnlyPasswords=options.testHashOnlyPasswords===true;
+  // The additional test flag is not an environment switch. It only permits a
+  // designated loopback sandbox used by our disposable PostgreSQL tests.
+  const testPostgresRoles=options.testPostgresRoles===true;
+  if(testPostgresRoles){let u;try{u=new URL(env.DATABASE_URL);}catch(_){throw Error('role_postgres_test_requires_local_sandbox');}if(!hashOnlyPasswords||options.testRestrictedRoles!==true||env.RENDER||u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='55439'||u.pathname!=='/crm_roles_sandbox'||u.username!=='user'||u.password||u.search||u.hash)throw Error('role_postgres_test_requires_local_sandbox');}
   if(hashOnlyPasswords&&(options.tenantStore||options.testOrganizations))throw Error('hash_only_test_requires_single_store');
   const vaultKey=vault.keyFromEnv(env.STAFF_PASSWORD_VAULT_KEY);
   const vaultIssue='Хранилище паролей не настроено или ключ не подходит. Проверьте STAFF_PASSWORD_VAULT_KEY в Render.';
   const config=readConfig(env,options.dataFile),{admin,tg,hookSecret,baseUrl,autoEnabled}=config;
-  if(hashOnlyPasswords&&(config.databaseUrl||config.requireDatabase||options.testStore||!options.dataFile))throw Error('hash_only_test_requires_disposable_file');
+  // Follow-up task generation is experimental and never enabled by ordinary
+  // startup or environment variables. Keep webhook behaviour unchanged on Render.
+  const testBookingTasks=options.testBookingTasks===true;
+  if(testBookingTasks){let localPg=false;try{const u=new URL(config.databaseUrl);localPg=u.protocol==='postgresql:'&&u.hostname==='127.0.0.1'&&u.port==='55439'&&u.pathname==='/crm_booking_test'&&u.username==='user'&&!u.password&&!u.search&&!u.hash;}catch(_){}if(env.RENDER||config.requireDatabase||options.testStore||options.tenantStore||options.testOrganizations||typeof options.fetch!=='function'||!(localPg||!config.databaseUrl&&!!options.dataFile))throw Error('booking_tasks_test_requires_sandbox_and_fake_fetch');}
+  if(hashOnlyPasswords&&(config.requireDatabase||options.testStore||(!testPostgresRoles&&(config.databaseUrl||!options.dataFile))))throw Error('hash_only_test_requires_disposable_file');
   // Not selectable by environment or standard startup. Isolated tests only;
   // this boundary is incomplete until role UI and all workflows are audited.
   const testRestrictedRoles=options.testRestrictedRoles===true;
-  if(testRestrictedRoles&&(config.databaseUrl||config.requireDatabase||options.testStore||options.tenantStore||options.testOrganizations||!options.dataFile||typeof options.fetch!=='function'))throw Error('restricted_roles_test_requires_disposable_file_and_fake_fetch');
+  if(testRestrictedRoles&&(config.requireDatabase||options.testStore||options.tenantStore||options.testOrganizations||(!testPostgresRoles&&(config.databaseUrl||!options.dataFile))||typeof options.fetch!=='function'))throw Error('restricted_roles_test_requires_disposable_file_and_fake_fetch');
   const validStaffRole=role=>identity.ROLES.has(role)||(testRestrictedRoles&&role==='operator');
   // Internal tenant adapter only: ordinary startup cannot select it yet. Keep
   // every unscoped access forbidden even if the injected adapter has one.
@@ -69,8 +79,9 @@ function createServer(options={}) {
   async function body(req){let size=0,chunks=[];for await(const part of req){size+=part.length;if(size>64*1024)throw Error('too_large');chunks.push(part);}if(!size)return {};try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch(_){throw Error('bad_json');}}
   const response=(status,data)=>({status,data});
   const error=(status,message)=>response(status,{error:message});
+  const publicSession=user=>testRestrictedRoles?{...user,restrictedMode:true}:user;
   function autoAssign(state,c,preferred){
-    if(c.assigneeUserId)return;const target=[preferred,aiSettings.current(state).config.defaultAssignee].find(id=>id&&state.staffUsers?.[id]?.active);
+    if(c.assigneeUserId)return;const target=[preferred,aiSettings.current(state).config.defaultAssignee].find(id=>id&&state.staffUsers?.[id]?.active&&(!testRestrictedRoles||state.staffUsers[id].role!=='manager'));
     if(target){c.assigneeUserId=target;identity.audit(state,{id:'system',name:'Система'},'ai_auto_assigned','conversation',c.id);}
   }
   function transfer(state,c,reason,summary,suppressNotice=false,preferred=''){
@@ -156,7 +167,7 @@ function createServer(options={}) {
               if(pending&&typeof pending==='object'){if(extracted.name)pending.name=false;if(extracted.phone)pending.phone=false;pending.left=(pending.left||1)-1;if(pending.left<=0||(!pending.name&&!pending.phone))delete c.awaitingContactReply;}else delete c.awaitingContactReply;
             }
             const settings=aiSettings.current(state),custom=typeof m.text==='string'?aiSettings.match(settings.config,text):null;
-            const reason=typeof m.text==='string'?(emergency(text)?'Срочное сообщение — возможна угроза жизни':trigger(text)|| (custom?'Дополнительное условие клиники':null)):'Вложение не обрабатывается — проверьте Telegram';
+            const reason=typeof m.text==='string'?(emergency(text)?'Срочное сообщение — возможна угроза жизни':trigger(text)|| (testBookingTasks&&bookingQuestion(text)?'Изменение существующей записи — нужен сотрудник':custom?'Дополнительное условие клиники':null)):'Вложение не обрабатывается — проверьте Telegram';
             if(c.mode==='waiting'&&c.handoff)c.handoff.summary=((c.handoff.initialContext?'Начальный запрос: '+c.handoff.initialContext+' | ':'')+shortContext(c)).slice(0,1200);
             if(c.mode==='waiting'&&reason){waitingIssue(c,reason);if(custom)autoAssign(state,c,custom.assigneeUserId);}
             if(c.mode==='waiting'&&autoEnabled&&(tg||testSimulatedAuto)&&!c.waitingPaused){
@@ -170,6 +181,7 @@ function createServer(options={}) {
                 else state.jobs.push({id:'job_'+u.update_id,updateId:u.update_id,chatId:id,settingsVersion:settings.version,stage:'queued'});
               }
             }
+            if(testBookingTasks&&typeof m.text==='string'&&bookingQuestion(text))ensureBookingChangeTask(state,c);
           }
           state.updates.push(u.update_id);state.updates=state.updates.slice(-3000);return response(200,{ok:true});
   }
@@ -181,7 +193,7 @@ function createServer(options={}) {
     finally{processing=false;}
   }
   const timer=setInterval(schedule,2000);timer.unref();store.ready.then(schedule).catch(()=>{});
-  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
+  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
   const server=http.createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
     const pathname=new URL(req.url,'http://localhost').pathname;
@@ -215,7 +227,7 @@ function createServer(options={}) {
         if(testOrganizations||tenantStore)return fail(res,403,'Первоначальная настройка недоступна в этом режиме.');
         if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const d=await body(req),problem=identity.credentials(d.login,d.name,d.password);if(problem)return fail(res,400,problem);
         if(admin.length<24||!equal(d.setupToken,admin))return fail(res,403,'Неверный ключ первоначальной настройки.');
-        const secret=await identity.passwordHash(d.password),r=await store.transact(s=>identity.bootstrap(s,d,secret));return r.error?fail(res,r.status,r.error):json(res,200,{user:r.user,token:r.token});
+        const secret=await identity.passwordHash(d.password),r=await store.transact(s=>identity.bootstrap(s,d,secret));return r.error?fail(res,r.status,r.error):json(res,200,{user:publicSession(r.user),token:r.token});
       }
       if(req.method==='POST'&&pathname==='/api/auth/login'){
         const d=await body(req);if(typeof d.login!=='string'||!/^[a-zA-Z0-9_.-]{3,40}$/.test(d.login)||typeof d.password!=='string'||Buffer.byteLength(d.password)>512)return fail(res,400,'Проверьте логин и пароль.');
@@ -229,7 +241,7 @@ function createServer(options={}) {
         if(snapshot.count>=10)return fail(res,429,'Слишком много попыток. Подождите минуту.');
         const verified=await identity.passwordMatches(d.password,snapshot.user?.password||{salt:'00000000000000000000000000000000',hash:'0'.repeat(64)});
         const r=await store.transact(s=>{identity.ensure(s);const u=snapshot.user&&s.staffUsers[snapshot.user.id];if(!verified||!clinicLogin.matchesLegacy(d.clinicName,legacyClinicName)||!u?.active||u.password.hash!==snapshot.user.password.hash){const first=identity.currentFailures(s,d.login).length===0;identity.failure(s,d.login);if(first)identity.audit(s,{id:'anonymous',name:'Неизвестный'},'login_failed','auth','');return null;}delete s.staffLoginFailures[identity.hash(d.login.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {user:identity.publicUser(u),token:identity.issue(s,u)};});
-        return r?json(res,200,r):fail(res,401,'Неверная клиника, логин или пароль.');
+        return r?json(res,200,{...r,user:publicSession(r.user)}):fail(res,401,'Неверная клиника, логин или пароль.');
       }
       const token=(req.headers.authorization||'').replace(/^Bearer /,'');let actor;
       const scoped=tenantStore||testOrganizations;
@@ -238,7 +250,7 @@ function createServer(options={}) {
         ?scoped.transactByToken(token,(s,u)=>authorized(s,u,fn)).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
         :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');return authorized(s,u,fn);});
       await tx(()=>null);
-      if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>identity.publicUser(u)));
+      if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>publicSession(identity.publicUser(u))));
       if(req.method==='POST'&&pathname==='/api/auth/logout'){await tx((s,u)=>{delete s.staffSessions[identity.hash(token)];identity.audit(s,u,'logout','auth','');});return json(res,200,{ok:true});}
       // Local test registry only; it verifies synthetic bot identities and does
       // not configure a real Telegram webhook. Organization comes from session.
@@ -269,7 +281,7 @@ function createServer(options={}) {
       if(req.method==='GET'&&pathname==='/api/manage/staff'){const r=await tx((s,u)=>u.role==='manager'?{users:Object.values(s.staffUsers).map(identity.publicUser),vaultReady:hashOnlyPasswords||vault.usable(s,vaultKey),hashOnlyPasswords}:null);return r?json(res,200,r):fail(res,403,'Только управляющий.');}
       if(req.method==='POST'&&pathname==='/api/manage/staff'){
         const d=await body(req),problem=identity.credentials(d.login,d.name,d.password);if(problem||!validStaffRole(d.role))return fail(res,400,problem||'Укажите роль.');const secret=await identity.passwordHash(d.password);
-        const r=await tx((s,u)=>{if(u.role!=='manager')return {error:'Только управляющий.'};if(!hashOnlyPasswords&&(s.staffPasswordVault||(config.requireDatabase&&d.role!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.create(s,{...d,secret},u,{allowOperator:testRestrictedRoles});if(!hashOnlyPasswords&&!result.error&&d.role!=='manager'&&vaultKey)vault.put(s,vaultKey,s.staffUsers[result.user.id],d.password);return result;});return r.error?fail(res,actor.role==='manager'?400:403,r.error):json(res,200,r);
+        const r=await tx((s,u)=>{if(u.role!=='manager')return {error:'Только управляющий.'};if(!hashOnlyPasswords&&(s.staffPasswordVault||(config.requireDatabase&&d.role!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.create(s,{...d,secret},u,{allowOperator:testRestrictedRoles,restrictManagerTasks:testRestrictedRoles});if(!hashOnlyPasswords&&!result.error&&d.role!=='manager'&&vaultKey)vault.put(s,vaultKey,s.staffUsers[result.user.id],d.password);return result;});return r.error?fail(res,actor.role==='manager'?400:403,r.error):json(res,200,r);
       }
       if(req.method==='GET'&&pathname==='/api/manage/staff-credentials'){
         const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');if(!hashOnlyPasswords&&!vault.usable(s,vaultKey))return error(503,vaultIssue);const users=Object.values(s.staffUsers).filter(x=>x.role!=='manager').map(x=>({...identity.publicUser(x),exportPassword:hashOnlyPasswords?null:vault.get(s,vaultKey,x)}));identity.audit(s,u,'staff_credentials_exported','staff','');return response(200,{users,hashOnlyPasswords});});return json(res,r.status,r.data);
@@ -285,15 +297,15 @@ function createServer(options={}) {
           if(u.role!=='manager')throw deny(403,'Только управляющий.');s.staffBatchReceipts||={};const old=s.staffBatchReceipts[receiptKey];if(old){if(old.actorId!==u.id||old.digest!==digest)throw deny(409,'Запрос уже использован для других изменений.');return old.result;}
           const now=Date.now();for(const [id,receipt] of Object.entries(s.staffBatchReceipts))if(receipt.at<now-86400000)delete s.staffBatchReceipts[id];if(Object.keys(s.staffBatchReceipts).length>=1000)throw deny(429,'Слишком много операций. Повторите позднее.');
           if(!hashOnlyPasswords&&d.create&&d.create.role!=='manager'&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);
-          let created=null;if(d.create){const made=identity.create(s,{...d.create,secret:createSecret},u,{allowOperator:testRestrictedRoles});if(made.error)throw deny(409,made.error);created=made.user;if(!hashOnlyPasswords&&d.create.role!=='manager')vault.put(s,vaultKey,s.staffUsers[created.id],d.create.password);}
-          const updated=[];for(const x of prepared.sort((a,b)=>(a.id===u.id)-(b.id===u.id))){if(testRestrictedRoles&&x.id===u.id&&x.role!==undefined&&x.role!==u.role)throw deny(403,'Нельзя изменить собственную роль.');const target=s.staffUsers[x.id];if(!hashOnlyPasswords&&(x.secret||(target?.role!=='manager'&&x.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&x.secret&&(x.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,x.id,{role:x.role,secret:x.secret,expectedRole:x.expectedRole,expectedPasswordRevision:x.expectedPasswordRevision},{allowOperator:testRestrictedRoles});if(result.error)throw deny(result.status,result.error);if(x.secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&x.secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,x.password);updated.push(result.user);}
+          let created=null;if(d.create){const made=identity.create(s,{...d.create,secret:createSecret},u,{allowOperator:testRestrictedRoles,restrictManagerTasks:testRestrictedRoles});if(made.error)throw deny(409,made.error);created=made.user;if(!hashOnlyPasswords&&d.create.role!=='manager')vault.put(s,vaultKey,s.staffUsers[created.id],d.create.password);}
+          const updated=[];for(const x of prepared.sort((a,b)=>(a.id===u.id)-(b.id===u.id))){if(testRestrictedRoles&&x.id===u.id&&x.role!==undefined&&x.role!==u.role)throw deny(403,'Нельзя изменить собственную роль.');const target=s.staffUsers[x.id];if(!hashOnlyPasswords&&(x.secret||(target?.role!=='manager'&&x.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&x.secret&&(x.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,x.id,{role:x.role,secret:x.secret,expectedRole:x.expectedRole,expectedPasswordRevision:x.expectedPasswordRevision},{allowOperator:testRestrictedRoles,restrictManagerTasks:testRestrictedRoles});if(result.error)throw deny(result.status,result.error);if(x.secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&x.secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,x.password);updated.push(result.user);}
           const result={created,updated,selfChanged:prepared.some(x=>x.id===u.id)};s.staffBatchReceipts[receiptKey]={actorId:u.id,digest,at:now,result};return result;
         });return json(res,200,r);
       }
       const staffMatch=pathname.match(/^\/api\/manage\/staff\/(u_[a-f0-9]{32})$/);
-      if(req.method==='DELETE'&&staffMatch){const d=await body(req);const r=await tx((s,u)=>{const result=identity.removeStaff(s,u,staffMatch[1],d.confirmed);if(!result.error)vault.remove(s,staffMatch[1]);return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
+      if(req.method==='DELETE'&&staffMatch){const d=await body(req);const r=await tx((s,u)=>{const result=identity.removeStaff(s,u,staffMatch[1],d.confirmed,{restrictManagerTasks:testRestrictedRoles});if(!result.error)vault.remove(s,staffMatch[1]);return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
       if(req.method==='POST'&&staffMatch){const d=await body(req);if(d.password!==undefined&&(typeof d.password!=='string'||d.password.length<8||Buffer.byteLength(d.password)>512))return fail(res,400,'Пароль: не менее 8 символов.');const secret=d.password!==undefined?await identity.passwordHash(d.password):undefined;
-        const r=await tx((s,u)=>{if(testRestrictedRoles&&staffMatch[1]===u.id&&d.role!==undefined&&d.role!==u.role)return {status:403,error:'Нельзя изменить собственную роль.'};const target=s.staffUsers[staffMatch[1]];if(!hashOnlyPasswords&&u.role==='manager'&&(secret||(target?.role!=='manager'&&d.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&secret&&(d.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,staffMatch[1],{role:d.role,active:d.active,name:d.name,secret,expectedRole:d.expectedRole,expectedPasswordRevision:d.expectedPasswordRevision},{allowOperator:testRestrictedRoles});if(!result.error&&target){if(secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,d.password);}return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
+        const r=await tx((s,u)=>{if(testRestrictedRoles&&staffMatch[1]===u.id&&d.role!==undefined&&d.role!==u.role)return {status:403,error:'Нельзя изменить собственную роль.'};const target=s.staffUsers[staffMatch[1]];if(!hashOnlyPasswords&&u.role==='manager'&&(secret||(target?.role!=='manager'&&d.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&secret&&(d.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,staffMatch[1],{role:d.role,active:d.active,name:d.name,secret,expectedRole:d.expectedRole,expectedPasswordRevision:d.expectedPasswordRevision},{allowOperator:testRestrictedRoles,restrictManagerTasks:testRestrictedRoles});if(!result.error&&target){if(secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,d.password);}return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
       if(req.method==='GET'&&pathname==='/api/manage/audit'){const r=await tx((s,u)=>u.role==='manager'?s.audit.slice(-500).reverse():null);return r?json(res,200,{items:r}):fail(res,403,'Только управляющий.');}
       if(req.method==='POST'&&pathname==='/api/auth/preferences'){const d=await body(req),allowed=['name','phone','age','gender','channel','admin','doctor','stage','bonuses','nps','nospam','inclinic','plan','note'];if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).some(k=>!allowed.includes(k)||typeof d[k]!=='boolean'))return fail(res,400,'Проверьте настройки.');const result=await tx((s,u)=>{u.preferences={...d};identity.audit(s,u,'preferences_updated','staff',u.id);return identity.publicUser(u);});return json(res,200,{user:result});}
 
@@ -303,13 +315,13 @@ function createServer(options={}) {
       if(req.method==='POST'&&pathname==='/api/manage/ai-settings/preview'){
         const d=await body(req);if(typeof d.sample!=='string'||d.sample.length>500||!Number.isSafeInteger(d.expectedVersion))return fail(res,400,'Проверьте пример и версию.');
         const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий может изменять настройки ИИ.');if(aiSettings.current(s).version!==d.expectedVersion)return error(409,'Настройки изменились. Откройте их заново.');
-          const checked=aiSettings.validate(d.config,s);if(checked.errors.length)return response(200,{valid:false,errors:checked.errors});s.aiSettingsPreviews||={};s.aiSettingsPreviews[u.id]={digest:aiSettings.digest(checked.config),base:d.expectedVersion,at:Date.now()};
+          const checked=aiSettings.validate(d.config,s,{restrictManagerTasks:testRestrictedRoles});if(checked.errors.length)return response(200,{valid:false,errors:checked.errors});s.aiSettingsPreviews||={};s.aiSettingsPreviews[u.id]={digest:aiSettings.digest(checked.config),base:d.expectedVersion,at:Date.now()};
           return response(200,{valid:true,config:checked.config,preview:aiSettings.preview(checked.config,d.sample),warnings:['Проверка правил и шаблонов не вызывает модель и не гарантирует качество её ответа.','Встроенные ограничения и сценарии имеют приоритет. Сведения клиники нужно проверять вручную.']});});return json(res,r.status,r.data);
       }
       if(req.method==='PUT'&&pathname==='/api/manage/ai-settings'){
         const d=await body(req);if(!Number.isSafeInteger(d.expectedVersion)||!(d.restoredFrom===null||Number.isSafeInteger(d.restoredFrom)))return fail(res,400,'Проверьте версию настроек.');
         const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий может изменять настройки ИИ.');const current=aiSettings.current(s);if(current.version!==d.expectedVersion)return error(409,'Настройки изменились. Откройте их заново.');
-          const checked=aiSettings.validate(d.config,s);if(checked.errors.length)return error(400,checked.errors.join(' '));const digest=aiSettings.digest(checked.config),p=s.aiSettingsPreviews?.[u.id];
+          const checked=aiSettings.validate(d.config,s,{restrictManagerTasks:testRestrictedRoles});if(checked.errors.length)return error(400,checked.errors.join(' '));const digest=aiSettings.digest(checked.config),p=s.aiSettingsPreviews?.[u.id];
           if(!p||p.base!==current.version||p.digest!==digest||Date.now()-p.at<0||Date.now()-p.at>600000)return error(409,'Сначала повторно проверьте эти настройки.');
           if(d.restoredFrom!==null){const old=aiSettings.history(s).find(v=>v.version===d.restoredFrom);if(!old||aiSettings.digest(old.config)!==digest)return error(400,'Восстанавливаемая версия отличается от проверенных настроек.');}
           const next={version:current.version+1,config:checked.config,savedAt:new Date().toISOString(),savedBy:u.name,savedById:u.id,restoredFrom:d.restoredFrom};if(!s.aiSettingsVersions?.length)s.aiSettingsVersions=[aiSettings.baseline()];s.aiSettingsVersions.push(next);delete s.aiSettingsPreviews[u.id];identity.audit(s,u,d.restoredFrom===null?'ai_settings_published':'ai_settings_restored','ai_settings',String(next.version));return response(200,{current:next});});return json(res,r.status,r.data);
@@ -349,11 +361,15 @@ function createServer(options={}) {
           if(p.created)return response(409,{error:'Задача по этому предложению уже создана.',code:'already_created',taskId:p.taskId});
           const c=s.conversations[p.chatId];if(!c||staffAssistant.digestMessages(c)!==p.digest)return error(409,'Переписка изменилась. Подготовьте задачу заново.');
           const task={title:d.title.trim(),patientId:'tg_'+p.chatId,assigneeUserId:d.assigneeUserId,assignee:'',dueAt:d.dueAt,due:d.dueAt||'без срока',done:false,source:'Помощник · Telegram'};
-          const saved=manual.save(s,'task',p.taskId,{record:task,expectedVersion:null},u);if(saved.status!==200)return saved;p.created=true;identity.audit(s,u,'staff_assistant_task_confirmed','task',p.taskId);return response(200,{task:saved.data.record});});return json(res,result.status,result.data);
+          const saved=manual.save(s,'task',p.taskId,{record:task,expectedVersion:null},u,{restrictManagerTasks:testRestrictedRoles});if(saved.status!==200)return saved;p.created=true;identity.audit(s,u,'staff_assistant_task_confirmed','task',p.taskId);return response(200,{task:saved.data.record});});return json(res,result.status,result.data);
       }
 
       if(testRestrictedRoles&&req.method==='GET'&&pathname==='/api/manage/overview'){
         const r=await tx((s,u)=>u.role==='manager'?response(200,managementOverview.overview(s,Date.now())):error(403,'Только управляющий.'));return json(res,r.status,r.data);
+      }
+      if(testRestrictedRoles&&pathname==='/api/manage/finance'&&['GET','PUT'].includes(req.method)){
+        const payload=req.method==='PUT'?await body(req):null,period=new URL(req.url,'http://localhost').searchParams.get('period');
+        const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const result=req.method==='GET'?managementFinance.read(s,period):managementFinance.save(s,payload,u);return result.status===200?response(200,result.data):error(result.status,result.error);});return json(res,r.status,r.data);
       }
       if(testRestrictedRoles&&req.method==='GET'&&pathname==='/api/operator/tasks'){
         const r=await tx((s,u)=>{if(u.role!=='operator')return error(403,'Только оператор.');return response(200,{items:Object.values(s.manualTasks||{}).filter(t=>t.assigneeUserId===u.id).map(restrictedRoles.operatorTask)});});return json(res,r.status,r.data);
@@ -370,7 +386,7 @@ function createServer(options={}) {
       if(req.method==='GET'&&pathname==='/api/manual')return json(res,200,await tx((s,u)=>({...manual.list(s,u),user:identity.publicUser(u)})));
       if(req.method==='POST'&&pathname==='/api/manual/import'){const data=await body(req),result=await tx(state=>manual.importOne(state,data,actor));return json(res,result.status,result.data);}
       const manualMatch=pathname.match(/^\/api\/manual\/(patients|tasks)\/((?:p|t)_[a-f0-9]{32})$/);
-      if(req.method==='PUT'&&manualMatch){const data=await body(req),kind=manualMatch[1]==='patients'?'patient':'task';const result=await tx((state,u)=>{if(data?.personalVisibility!==undefined){if(kind!=='patient')return error(400,'Настройки доступны только для карточки.');const problem=personalCardVisibility.validate(data.personalVisibility,u);if(problem)return error(problem.startsWith('Недостаточно')?403:400,problem);}const saved=manual.save(state,kind,manualMatch[2],data,u);if(saved.status===200&&data?.personalVisibility!==undefined){personalCardVisibility.apply(u,manualMatch[2],data.personalVisibility);identity.audit(state,u,'preferences_updated','staff',u.id);saved.data.user=identity.publicUser(u);saved.data.personalVisibilityApplied=true;}return saved;});return json(res,result.status,result.data);}
+      if(req.method==='PUT'&&manualMatch){const data=await body(req),kind=manualMatch[1]==='patients'?'patient':'task';const result=await tx((state,u)=>{if(data?.personalVisibility!==undefined){if(kind!=='patient')return error(400,'Настройки доступны только для карточки.');const problem=personalCardVisibility.validate(data.personalVisibility,u);if(problem)return error(problem.startsWith('Недостаточно')?403:400,problem);}const saved=manual.save(state,kind,manualMatch[2],data,u,{restrictManagerTasks:testRestrictedRoles});if(saved.status===200&&data?.personalVisibility!==undefined){personalCardVisibility.apply(u,manualMatch[2],data.personalVisibility);identity.audit(state,u,'preferences_updated','staff',u.id);saved.data.user=identity.publicUser(u);saved.data.personalVisibilityApplied=true;}return saved;});return json(res,result.status,result.data);}
       if(req.method==='POST'&&pathname==='/api/setup-webhook'){
         if(!tg||hookSecret.length<24)return fail(res,503,'Проверьте TELEGRAM_BOT_TOKEN и TELEGRAM_WEBHOOK_SECRET (не менее 24 символов).');
         if(!/^[A-Za-z0-9_-]{24,256}$/.test(hookSecret))return fail(res,503,'TELEGRAM_WEBHOOK_SECRET: только буквы, цифры, дефис и подчёркивание.');
@@ -399,7 +415,7 @@ function createServer(options={}) {
         catch(e){if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;}
       }
       if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');const waitingAiActive=!!(autoEnabled&&(tg||testChatBotReady)&&c.mode==='waiting'&&!c.waitingPaused);if(testRestrictedRoles&&u.role==='operator')return response(200,restrictedRoles.operatorConversation(c,u,autoEnabled,waitingAiActive));return response(200,{id:c.id,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive,...telegramPatient.view(c,u),patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,'tg_'+id)});});return json(res,result.status,result.data);}
-      if(req.method==='POST'&&action==='assign'){const d=await body(req);if(typeof d.assigneeUserId!=='string')return fail(res,400,'Выберите сотрудника.');const r=await tx((s,u)=>{const c=s.conversations[id];if(!c)return error(404,'Чат не найден');if(d.assigneeUserId&&(!identity.VALID_ID.test(d.assigneeUserId)||!s.staffUsers[d.assigneeUserId]?.active))return error(400,'Выберите активного сотрудника.');c.assigneeUserId=d.assigneeUserId;identity.audit(s,u,'conversation_assigned','conversation',id);return response(200,{ok:true});});return json(res,r.status,r.data);}
+      if(req.method==='POST'&&action==='assign'){const d=await body(req);if(typeof d.assigneeUserId!=='string')return fail(res,400,'Выберите сотрудника.');const r=await tx((s,u)=>{const c=s.conversations[id];if(!c)return error(404,'Чат не найден');if(d.assigneeUserId&&(!identity.VALID_ID.test(d.assigneeUserId)||!s.staffUsers[d.assigneeUserId]?.active))return error(400,'Выберите активного сотрудника.');if(testRestrictedRoles&&d.assigneeUserId!==c.assigneeUserId&&s.staffUsers[d.assigneeUserId]?.role==='manager')return error(400,'Управляющему нельзя назначить работу с диалогом.');c.assigneeUserId=d.assigneeUserId;identity.audit(s,u,'conversation_assigned','conversation',id);return response(200,{ok:true});});return json(res,r.status,r.data);}
       if(req.method==='POST'&&['take','resume'].includes(action)){
         const result=await tx(state=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
           if(action==='resume'&&(!autoEnabled||(!(tg||testChatBotReady))||(!testSimulatedAuto&&ai.configError)))return error(503,testSimulatedAuto?'Тестовый бот не подключён.':ai.configError||'Автоответ ИИ не включён или Telegram не настроен.');
@@ -410,7 +426,7 @@ function createServer(options={}) {
       if(req.method==='POST'&&action==='patient'){
         const data=await body(req);const result=await tx((state,u)=>{if(data?.personalVisibility!==undefined){const issue=personalCardVisibility.validate(data.personalVisibility,u);if(issue)return error(issue.startsWith('Недостаточно')?403:400,issue);}const problem=telegramPatient.validate(data,u);if(problem)return error(problem.startsWith('Недостаточно')?403:400,problem);const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
           const version=Number.isSafeInteger(c.patientVersion)?c.patientVersion:0;if(data.expectedVersion!==version)return error(409,'Карточка изменилась. Закройте окно и откройте заново, чтобы не потерять новые данные.');
-          if(data.assigneeUserId!==undefined){if(data.expectedAssigneeUserId!==(c.assigneeUserId||''))return error(409,'Ответственный изменился. Закройте окно и откройте заново.');if(data.assigneeUserId&&(!state.staffUsers?.[data.assigneeUserId]?.active)&&(data.assigneeUserId!==(c.assigneeUserId||'')))return error(400,'Выберите активного сотрудника.');}
+          if(data.assigneeUserId!==undefined){if(data.expectedAssigneeUserId!==(c.assigneeUserId||''))return error(409,'Ответственный изменился. Закройте окно и откройте заново.');if(data.assigneeUserId&&(!state.staffUsers?.[data.assigneeUserId]?.active)&&(data.assigneeUserId!==(c.assigneeUserId||'')))return error(400,'Выберите активного сотрудника.');if(testRestrictedRoles&&data.assigneeUserId!==(c.assigneeUserId||'')&&state.staffUsers?.[data.assigneeUserId]?.role==='manager')return error(400,'Управляющему нельзя назначить работу с диалогом.');}
           const next={...(c.patient||{}),...Object.fromEntries(telegramPatient.core.map(k=>[k,data[k].trim()]))};const changed=telegramPatient.core.filter(k=>(c.patient?.[k]||'')!==next[k]);
           if(patientSearch.phoneKey(next.phone)!==patientSearch.phoneKey(c.patient?.phone)){const matches=patientSearch.duplicates(state,next.phone,'tg_'+id);if(matches.length&&!patientSearch.acknowledged(matches,data.acknowledgedDuplicates))return response(409,{error:'Найдены карточки с таким телефоном. Проверьте совпадения перед сохранением.',code:'possible_duplicate',matches});}
           const newExtra={...(c.patientExtra||{}),...(data.extra||{})};for(const k of ['age','plan','note'])if(Object.hasOwn(data.extra||{},k))newExtra[k]=newExtra[k].trim();

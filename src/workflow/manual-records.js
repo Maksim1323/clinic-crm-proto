@@ -39,7 +39,7 @@ function taskInput(raw,s){
 function patientName(s,id){if(!id)return '—';if(id.startsWith('tg_')){const c=s.conversations[id.slice(3)];return c?.patient?.name||c?.name||'Telegram';}return s.manualPatients[id]?.name||'—';}
 function publicRecord(record,actor){const {legacyRecord,...visible}=record;if(actor?.role==='administrator'){delete visible.plan;delete visible.bonuses;}return visible;}
 function list(s,actor){ensure(s);return {patients:Object.values(s.manualPatients).map(p=>publicRecord(p,actor)),tasks:Object.values(s.manualTasks).map(t=>({...publicRecord(t,actor),patient:patientName(s,t.patientId)})),employees:Object.values(s.manualEmployees),staff:Object.values(s.staffUsers||{}).filter(u=>u.active).map(u=>({id:u.id,name:u.name,role:u.role,active:true}))};}
-function save(s,kind,id,data,actor){
+function save(s,kind,id,data,actor,options={}){
   ensure(s);if(!safeId.test(id)||(kind==='patient'&&!id.startsWith('p_'))||(kind==='task'&&!id.startsWith('t_')))return bad(400,'Неверный идентификатор');
   if(!data||typeof data!=='object'||Array.isArray(data))return bad(400,'Некорректный запрос');
   const collection=kind==='patient'?s.manualPatients:s.manualTasks,old=collection[id],expected=data.expectedVersion;
@@ -53,6 +53,7 @@ function save(s,kind,id,data,actor){
   }
   const assignment=record.assigneeUserId??old?.assigneeUserId??'';
   if(typeof assignment!=='string'||(assignment&&(!identity.VALID_ID.test(assignment)||!s.staffUsers?.[assignment]?.active&&old?.assigneeUserId!==assignment)))return bad(400,'Выберите активного сотрудника.');
+  if(options.restrictManagerTasks&&assignment&&s.staffUsers?.[assignment]?.role==='manager'&&old?.assigneeUserId!==assignment)return bad(400,'Назначьте сотрудника, который может работать с пациентами и задачами.');
   const next=kind==='patient'?patientInput(record):taskInput(record,s);if(!next)return bad(400,'Проверьте поля, длину текста и связь с пациентом.');
   if(kind==='patient'&&(!old||patientSearch.phoneKey(next.phone)!==patientSearch.phoneKey(old.phone))){
     const matches=patientSearch.duplicates(s,next.phone,id);if(matches.length&&!patientSearch.acknowledged(matches,data.acknowledgedDuplicates))return {status:409,data:{error:'Найдены карточки с таким телефоном. Проверьте совпадения перед сохранением.',code:'possible_duplicate',matches}};

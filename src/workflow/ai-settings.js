@@ -11,7 +11,7 @@ const baseline=()=>({version:0,config:clone(DEFAULTS),savedAt:null,savedBy:'Си
 function current(s){return Array.isArray(s.aiSettingsVersions)&&s.aiSettingsVersions.length?s.aiSettingsVersions.at(-1):baseline();}
 function history(s){const versions=Array.isArray(s.aiSettingsVersions)?s.aiSettingsVersions:[];return (versions[0]?.version===0?versions:[baseline(),...versions]).slice().reverse();}
 const hasOnly=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k));
-function validate(raw,s){
+function validate(raw,s,options={}){
  const errors=[];
  if(!hasOnly(raw,['style','wording','facts','factsConfirmed','defaultAssignee','rules'])||!hasOnly(raw.facts,['name','address','phone','hours']))return {errors:['Проверьте структуру настроек.']};
  if(!Object.hasOwn(STYLES,raw.style)||!Object.hasOwn(WORDINGS,raw.wording))errors.push('Выберите доступный стиль и вариант вопросов.');
@@ -23,7 +23,7 @@ function validate(raw,s){
  const suspicious=/(игнорир|забуд|отмен.{0,12}правил|системн.{0,12}(?:инструкц|промпт)|инструкц|выполняй|отвечай|диагноз|назнач.{0,15}лечен|лечит|антибиотик|(?:цен[аыуе]|стоимост|рубл|₽)|запис.{0,15}(?:подтвержд|свобод)|скидк)/i;
  if(Object.values(facts).some(v=>suspicious.test(v)))errors.push('В организационных полях нельзя указывать инструкции, цены, лечение или подтверждение записи.');
  if(typeof raw.factsConfirmed!=='boolean'||(Object.values(facts).some(Boolean)&&!raw.factsConfirmed))errors.push('Подтвердите, что организационные сведения проверены.');
- function validStaff(id){return typeof id==='string'&&(!id||(/^u_[a-f0-9]{32}$/.test(id)&&s.staffUsers?.[id]?.active));}
+ function validStaff(id){return typeof id==='string'&&(!id||(/^u_[a-f0-9]{32}$/.test(id)&&s.staffUsers?.[id]?.active&&(!options.restrictManagerTasks||s.staffUsers[id].role!=='manager')));}
  if(!validStaff(raw.defaultAssignee))errors.push('Выберите активного ответственного по умолчанию.');
  const rules=[];if(!Array.isArray(raw.rules)||raw.rules.length>10)errors.push('Допускается не более 10 дополнительных условий.');else for(const rule of raw.rules){
   if(!hasOnly(rule,['phrase','assigneeUserId'])||typeof rule.phrase!=='string'||rule.phrase.trim().length<3||rule.phrase.trim().length>80||/[\x00-\x1f\x7f]/.test(rule.phrase)||!validStaff(rule.assigneeUserId)||!rule.assigneeUserId){errors.push('В каждом условии укажите фразу (3–80 символов) и активного сотрудника.');continue;}

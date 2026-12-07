@@ -8,6 +8,10 @@
     const incoming=c.messages.filter(m=>m.direction==='in').slice(-3).map(m=>m.text.slice(0,400));
     return incoming.length ? 'Последние сообщения собеседника: ' + incoming.join(' | ') : 'Сообщений пока нет.';
   }
+  function bookingQuestion(text) {
+    const t=String(text).toLowerCase().replaceAll('ё','е');
+    return /(перенес|перенос|отмен|измен|сдвин|перезапис).{0,35}(запис|визит|прием)|(?:запис|визит|прием).{0,35}(перенес|перенос|отмен|измен|сдвин|перезапис)|уже записан/.test(t);
+  }
   function trigger(text) {
     const t=String(text).toLowerCase().replaceAll('ё','е');
     const rules=[
@@ -56,4 +60,4 @@ function aiFailureReason(error, provider = 'gemini') {
   if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return `ИИ не ответил: истекло время ожидания ${name}.`;
   return `ИИ не ответил: ошибка сети, настроек или сервиса ${name}.`;
 }
-module.exports = {initial, context, shortContext, trigger, riskyOutput, aiFailureReason};
+module.exports = {initial, context, shortContext, trigger, bookingQuestion, riskyOutput, aiFailureReason};

@@ -35,9 +35,9 @@
   window.crmSaved=async function(button){if(!button)return;const modal=button.closest('.modal'),wasInert=modal?.inert;if(modal)modal.inert=true;button.classList.add('save-confirmed');await new Promise(resolve=>setTimeout(resolve,700));button.classList.remove('save-confirmed');if(modal)modal.inert=!!wasInert;};
   const roleDefaults={administrator:new Set(['name','phone','admin','stage','nospam','inclinic']),curator:new Set(['name','phone','admin','doctor','stage','plan','bonuses','nospam','note']),manager:new Set(['name','phone','age','gender','channel','admin','doctor','stage','bonuses','nps','nospam','inclinic','plan','note'])};
   window.crmFieldAllowed=key=>{const u=window.crmUser;if(!u)return false;if(u.role==='administrator'&&['plan','bonuses'].includes(key))return false;return typeof u.preferences?.[key]==='boolean'?u.preferences[key]:!!roleDefaults[u.role]?.has(key);};
-  window.crmUpdateUser=function(user){if(!user)return;const old=window.crmUser;if(old?.id===user.id && (old.cardDisplay?.revision||0)>(user.cardDisplay?.revision||0))user={...user,cardDisplay:old.cardDisplay};window.crmSetUser(user);};
+  window.crmUpdateUser=function(user){if(!user)return;const old=window.crmUser;if(old?.id===user.id && (old.cardDisplay?.revision||0)>(user.cardDisplay?.revision||0))user={...user,cardDisplay:old.cardDisplay};window.crmSetUser(old?.id===user.id&&old.restrictedMode?{...user,restrictedMode:true}:user);};
   window.crmCardFieldVisible=function(key,reference,visibility,defaultVisible){const u=window.crmUser;if(!u||u.role==='administrator'&&['plan','bonuses'].includes(key))return false;const personal=u.cardDisplay?.overrides?.[reference]?.[key],global=u.cardDisplay?.defaults?.[key];if(typeof personal==='boolean')return personal;if(typeof global==='boolean')return global;return window.crmFieldAllowed(key)&&(typeof visibility?.[key]==='boolean'?visibility[key]:defaultVisible);};
-  window.crmFillStaff=function(select,selected=''){select.replaceChildren(new Option('Не назначен',''));window.crmStaff.filter(u=>u.active).forEach(u=>select.add(new Option(u.name,u.id)));if(selected&&!window.crmStaff.some(u=>u.id===selected&&u.active))select.add(new Option('Неактивный сотрудник',selected));select.value=selected;};
+  window.crmFillStaff=function(select,selected=''){select.replaceChildren(new Option('Не назначен',''));const eligible=window.crmStaff.filter(u=>u.active&&(!window.crmUser?.restrictedMode||u.role!=='manager'));eligible.forEach(u=>select.add(new Option(u.name,u.id)));if(selected&&!eligible.some(u=>u.id===selected))select.add(new Option('Недоступный сотрудник',selected));select.value=selected;};
   async function authPost(url,data){const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}),value=await r.json();if(!r.ok)throw Error(value.error||'Ошибка входа');return value;}
   let needsBootstrap=false,canRegister=false,registering=false,legacyClinicName='',clinicNameRequired=false;
   function renderLoginMode(){
@@ -95,22 +95,19 @@
     try {
       const payload=needsBootstrap?{login:supplied.login,password:supplied.password,name:supplied.name,setupToken:supplied.setupToken}:registering?{login:supplied.login,password:supplied.password,name:supplied.name,organizationName:supplied.organizationName}:{login:supplied.login,password:supplied.password,...(legacyClinicName||clinicNameRequired?{clinicName:supplied.clinicName}:{})};
       const auth=await authPost(needsBootstrap?'/api/auth/bootstrap':registering?'/api/auth/register':'/api/auth/login',payload);if(version!==sessionVersion)return;adminToken=auth.token;window.crmSetUser(auth.user);
-      const data=await api('/api/telegram/conversations');
-      if(version!==sessionVersion)return;
-      await window.crmRefreshManual();
-      if(version!==sessionVersion)return;
+      const restricted=auth.user?.restrictedMode&&['manager','operator'].includes(auth.user.role);
+      if(restricted){await window.crmRestricted.start(auth.user);if(version!==sessionVersion)return;}
+      else {const data=await api('/api/telegram/conversations');if(version!==sessionVersion)return;await window.crmRefreshManual();if(version!==sessionVersion)return;status('');showInbox(data.items);window.crmUiState?.startFresh();if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);}
       if(!writeSession(adminToken))toast('Браузер не разрешает сохранить вход для обновления страницы.');el('tg-login-modal').classList.remove('open');
-      status('');showInbox(data.items);window.crmUiState?.startFresh();
-      if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
     } catch(e) {
-      if(version===sessionVersion){if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});adminToken='';writeSession('');window.crmSetUser(null);window.crmClearManual();el('crm-login-error').textContent=e.message;setupLogin();}
+      if(version===sessionVersion){window.crmRestricted?.stop();if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});adminToken='';writeSession('');window.crmSetUser(null);window.crmClearManual();el('crm-login-error').textContent=e.message;setupLogin();}
     } finally {if(version===sessionVersion){isLoggingIn=false;el('crm-login-submit').disabled=false;}}
   };
   window.tgShowDemo = function(){
     currentChat=null;patientLoaded=false;++patientRevision;++loadSequence;selectedChatName='';resetSummary();window.tgClosePatient();window.tgClosePatientView();el('tg-linked-tasks').replaceChildren();el('tg-possible-duplicates').replaceChildren();renderTgPatient(null);el('demo-patient-col').style.display='none';el('comms-empty').style.display='';el('tg-patient-col').style.display='none';updateButtons();
   };
   window.tgLogout = function(){
-    if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});++sessionVersion;adminToken='';writeSession('');window.crmUiState?.clear();staffPending=null;isLoggingIn=false;el('crm-login-submit').disabled=false;window.crmSetUser(null);window.crmAiReset?.();window.crmAssistantReset?.();window.crmCloseStaff?.();window.crmStaff=[];window.crmClearManual();window.tgShowDemo();el('tg-input').value='';el('tg-messages').replaceChildren();
+    window.crmRestricted?.stop();if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});++sessionVersion;adminToken='';writeSession('');window.crmUiState?.clear();staffPending=null;isLoggingIn=false;el('crm-login-submit').disabled=false;window.crmSetUser(null);window.crmAiReset?.();window.crmAssistantReset?.();window.crmCloseStaff?.();window.crmStaff=[];window.crmClearManual();window.tgShowDemo();el('tg-input').value='';el('tg-messages').replaceChildren();
     telegramItems=[];el('tg-chat-name').textContent='Выберите диалог';el('tg-alert-count').style.display='none';
     el('tg-handoff-status').textContent='Выберите чат';el('tg-handoff-reason').textContent='';el('tg-handoff-summary').textContent='';
     el('tg-take').style.display='none';el('tg-resume').style.display='none';el('crm-session-btn').textContent='Войти';
@@ -242,9 +239,11 @@
   window.crmRestoreSession=async function(){
     if(isLoggingIn)return;const token=readSession();if(!/^[a-zA-Z0-9_-]{43}$/.test(token)){writeSession('');window.crmUiState?.clear();showLogin();return;}
     isLoggingIn=true;const version=++sessionVersion;adminToken=token;el('tg-login-modal').classList.remove('open');el('crm-restore-modal').classList.remove('open');el('crm-restore-actions').hidden=true;setRestoreBusy(true);
-    try{const user=await api('/api/auth/me');if(version!==sessionVersion)return;window.crmSetUser(user);const data=await api('/api/telegram/conversations');if(version!==sessionVersion)return;await window.crmRefreshManual();if(version!==sessionVersion)return;
-      status('');showInbox(data.items);await window.crmUiState?.restore();if(version!==sessionVersion)return;setRestoreBusy(false);el('crm-restore-modal').classList.remove('open');if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);
-    }catch(e){if(version!==sessionVersion)return;adminToken='';window.crmSetUser(null);window.crmClearManual();window.tgShowDemo();
+    try{const user=await api('/api/auth/me');if(version!==sessionVersion)return;window.crmSetUser(user);const restricted=user.restrictedMode&&['manager','operator'].includes(user.role);
+      if(restricted){await window.crmRestricted.start(user);if(version!==sessionVersion)return;}
+      else {const data=await api('/api/telegram/conversations');if(version!==sessionVersion)return;await window.crmRefreshManual();if(version!==sessionVersion)return;status('');showInbox(data.items);await window.crmUiState?.restore();if(version!==sessionVersion)return;if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);window.crmRefreshManual().catch(()=>{});}},10000);}
+      setRestoreBusy(false);el('crm-restore-modal').classList.remove('open');
+    }catch(e){if(version!==sessionVersion)return;window.crmRestricted?.stop();adminToken='';window.crmSetUser(null);window.crmClearManual();window.tgShowDemo();
       if(e.status===401){writeSession('');window.crmUiState?.clear();showLogin();el('crm-login-error').textContent='Сессия завершена. Войдите снова.';}
       else{setRestoreBusy(false);el('crm-restore-modal').classList.add('open');el('crm-restore-title').textContent='Не удалось восстановить вход';el('crm-restore-message').textContent='Не удалось проверить сессию. Попробуйте ещё раз — повторно вводить пароль не нужно.';el('crm-restore-actions').hidden=false;}
     }finally{if(version===sessionVersion)isLoggingIn=false;}
@@ -263,12 +262,12 @@
       data.users.forEach(user=>{
         let draft=staffDrafts.get(user.id);if(!draft){draft={role:user.role,expectedRole:user.role,password:'',expectedPasswordRevision:user.passwordRevision||null};staffDrafts.set(user.id,draft);}else{if(draft.role===draft.expectedRole){draft.role=user.role;draft.expectedRole=user.role;}if(!draft.password)draft.expectedPasswordRevision=user.passwordRevision||null;}
         const row=document.createElement('div');row.dataset.staffId=user.id;row.className='staff-row';const person=document.createElement('div');person.className='staff-person';person.append(text('span',user.name,'staff-person-name'));row.append(person);
-        const role=document.createElement('select');role.setAttribute('aria-label','Роль сотрудника '+user.name);for(const [v,l] of Object.entries(roleLabel))role.add(new Option(l,v));role.value=draft.role;
+        const role=document.createElement('select');role.setAttribute('aria-label','Роль сотрудника '+user.name);for(const [v,l] of Object.entries(window.crmUser?.restrictedMode?{...roleLabel,operator:'Оператор'}:roleLabel))role.add(new Option(l,v));role.value=draft.role;
         const pass=document.createElement('input');pass.type='password';pass.placeholder='Новый пароль (от 8 символов)';pass.setAttribute('aria-label','Новый пароль сотрудника '+user.name);pass.autocomplete='new-password';pass.style.cssText='width:170px;padding:5px';pass.value=draft.password;
         const unsaved=text('span','Есть несохранённые изменения');unsaved.style.cssText='font-size:12px;color:#b45309';unsaved.setAttribute('role','status');
         const updateDraft=()=>{draft.role=role.value;draft.password=pass.value;unsaved.hidden=!(staffSaved&&(draft.role!==draft.expectedRole||!!draft.password));};role.addEventListener('change',updateDraft);pass.addEventListener('input',updateDraft);updateDraft();
         async function enableUser(clicked){const version=staffWindowVersion;clicked.disabled=true;try{await api('/api/manage/staff/'+user.id,'POST',{active:true});await window.crmSaved(clicked);if(version===staffWindowVersion&&window.crmUser?.role==='manager')await window.crmOpenStaff();}catch(e){el('staff-error').textContent=e.message;}finally{clicked.disabled=false;}}
-        const remove=text('button','Удалить','badge');remove.onclick=async()=>{const version=staffWindowVersion;remove.disabled=true;try{await api('/api/manage/staff/'+user.id,'DELETE',{confirmed:true});newStaffCredentials.delete(user.id);staffDrafts.delete(user.id);await window.crmSaved(remove);if(version===staffWindowVersion&&window.crmUser?.role==='manager'){await window.crmOpenStaff();await window.crmRefreshManual();}}catch(e){el('staff-error').textContent=e.message;}finally{remove.disabled=false;}};
+        const remove=text('button','Удалить','badge');remove.onclick=async()=>{const version=staffWindowVersion;remove.disabled=true;try{await api('/api/manage/staff/'+user.id,'DELETE',{confirmed:true});newStaffCredentials.delete(user.id);staffDrafts.delete(user.id);await window.crmSaved(remove);if(version===staffWindowVersion&&window.crmUser?.role==='manager'){await window.crmOpenStaff();if(!window.crmUser?.restrictedMode)await window.crmRefreshManual();}}catch(e){el('staff-error').textContent=e.message;}finally{remove.disabled=false;}};
         person.append(remove);row.append(role,pass,unsaved);if(!user.active){const enable=text('button','Включить','badge');enable.onclick=()=>enableUser(enable);row.append(enable);}
         const credential=newStaffCredentials.get(user.id);if(user.role==='manager'&&credential&&credential.revision===user.passwordRevision){const download=text('button','Скачать доступ','badge');download.onclick=()=>window.crmDownloadManager(user.id,download);row.append(download);}
         box.append(row);
@@ -294,7 +293,7 @@
       for(const user of result.updated){const draft=staffDrafts.get(user.id),sent=pending.changes.find(x=>x.id===user.id);if(!draft||!sent)continue;if(sent.password){if(staffHashOnly)newStaffCredentials.set(user.id,{password:sent.password,revision:user.passwordRevision});else newStaffCredentials.delete(user.id);}if(sent.password===draft.password)draft.password='';draft.expectedRole=user.role;draft.expectedPasswordRevision=user.passwordRevision||null;}
       if(pending.create&&el('staff-name').value.trim()===pending.create.name)el('staff-name').value='';
       if(result.selfChanged){window.tgLogout();el('crm-login-error').textContent='Данные учётной записи изменены. Войдите снова.';return;}
-      if(version!==staffWindowVersion)return;staffSaved=true;button.classList.add('save-confirmed');await window.crmOpenStaff();if(session===sessionVersion&&version===staffWindowVersion)await window.crmRefreshManual();window.crmUiState?.capture();
+      if(version!==staffWindowVersion)return;staffSaved=true;button.classList.add('save-confirmed');await window.crmOpenStaff();if(session===sessionVersion&&version===staffWindowVersion&&!window.crmUser?.restrictedMode)await window.crmRefreshManual();window.crmUiState?.capture();
     }catch(e){if(session===sessionVersion&&version===staffWindowVersion){if(e.status&&e.status<500){staffPending=null;lockStaffPending(false);el('staff-error').textContent=e.message;}else if(staffPending){lockStaffPending(true);el('staff-error').textContent='Результат сохранения неизвестен. Нажмите «Сохранить изменения» ещё раз, чтобы проверить его без повторного создания.';}else el('staff-error').textContent=e.message;}}finally{button.disabled=false;}
   };
   window.crmDownloadManager=async function(id,button){
@@ -305,7 +304,7 @@
   };
   window.crmDownloadStaff=async function(){
     const button=el('staff-download');if(button.disabled)return;button.disabled=true;el('staff-error').textContent='';
-    try{const data=await api('/api/manage/staff-credentials');const rows=data.users.map(u=>{const credential=newStaffCredentials.get(u.id);const password=data.hashOnlyPasswords&&credential?.revision===u.passwordRevision?credential.password:u.exportPassword||'';return [u.name,roleLabel[u.role]||u.role,u.login,password,u.active?'Активен':'Отключён'];});const missing=rows.filter(row=>!row[3]).length;if(missing)el('staff-error').textContent=data.hashOnlyPasswords?'Пароли доступны только до выхода или обновления страницы. Для остальных сотрудников задайте новые.':'Не найдены действующие пароли: '+missing+'. Задайте новые пароли этим сотрудникам.';
+    try{const data=await api('/api/manage/staff-credentials');const rows=data.users.map(u=>{const credential=newStaffCredentials.get(u.id);const password=data.hashOnlyPasswords&&credential?.revision===u.passwordRevision?credential.password:u.exportPassword||'';return [u.name,roleLabel[u.role]||(u.role==='operator'?'Оператор':u.role),u.login,password,u.active?'Активен':'Отключён'];});const missing=rows.filter(row=>!row[3]).length;if(missing)el('staff-error').textContent=data.hashOnlyPasswords?'Пароли доступны только до выхода или обновления страницы. Для остальных сотрудников задайте новые.':'Не найдены действующие пароли: '+missing+'. Задайте новые пароли этим сотрудникам.';
       const bytes=window.crmStaffWorkbook(rows),url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),link=document.createElement('a');link.href=url;link.download='sotrudniki.xlsx';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(e){el('staff-error').textContent=e.message;}finally{button.disabled=false;}
   };

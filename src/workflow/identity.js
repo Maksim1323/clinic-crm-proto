@@ -32,6 +32,7 @@ function setupRoles(s,actor,id,changes,options={}){ensure(s);if(actor.role!=='ma
   if(changes.expectedPasswordRevision!==undefined&&changes.expectedPasswordRevision!==(target.passwordRevision||null))return {status:409,error:'Пароль сотрудника изменился. Откройте окно сотрудников заново.'};
   const role=changes.role??target.role,active=changes.active??target.active;
   if((!ROLES.has(role)&&!(options.allowOperator===true&&role==='operator'))||typeof active!=='boolean')return {status:400,error:'Проверьте роль и статус.'};
+  if(options.restrictManagerTasks&&target.role!=='manager'&&role==='manager'&&(Object.values(s.manualTasks||{}).some(t=>t.assigneeUserId===id&&!t.done)||Object.values(s.manualPatients||{}).some(p=>p.assigneeUserId===id)||Object.values(s.conversations||{}).some(c=>c.assigneeUserId===id)))return {status:409,error:'Перед назначением управляющим передайте открытые задачи, диалоги и карточки другому сотруднику.'};
   const otherManagers=Object.values(s.staffUsers).filter(x=>x.id!==id&&x.role==='manager'&&x.active).length;
   if(target.role==='manager'&&target.active&&(!active||role!=='manager')&&!otherManagers)return {status:409,error:'Нужен хотя бы один активный управляющий.'};
   if(changes.name!==undefined&&(typeof changes.name!=='string'||!changes.name.trim()||changes.name.length>100))return {status:400,error:'Проверьте имя.'};
@@ -39,7 +40,7 @@ function setupRoles(s,actor,id,changes,options={}){ensure(s);if(actor.role!=='ma
   revoke(s,id);audit(s,actor,'account_updated','staff',id);return {status:200,user:publicUser(target)};
 }
 // Delete the account and revoke its sessions atomically with task reassignment.
-function removeStaff(s,actor,id,confirmed){
+function removeStaff(s,actor,id,confirmed,options={}){
   ensure(s);
   if(actor.role!=='manager')return {status:403,error:'Только управляющий может управлять сотрудниками.'};
   if(confirmed!==true)return {status:400,error:'Подтвердите удаление сотрудника.'};
@@ -48,7 +49,7 @@ function removeStaff(s,actor,id,confirmed){
   if(target.role==='manager'&&target.active&&!Object.values(s.staffUsers).some(u=>u.id!==id&&u.role==='manager'&&u.active))return {status:409,error:'Нужен хотя бы один активный управляющий.'};
   const tasks=Object.values(s.manualTasks||{}).filter(t=>t.assigneeUserId===id);
   const rank={operator:-1,administrator:0,curator:1,manager:2},level=rank[target.role];
-  const replacement=Object.values(s.staffUsers).filter(u=>u.id!==id&&u.active&&rank[u.role]>=level).sort((a,b)=>(rank[a.role]-rank[b.role])||a.id.localeCompare(b.id))[0];
+  const replacement=Object.values(s.staffUsers).filter(u=>u.id!==id&&u.active&&rank[u.role]>=level&&(!options.restrictManagerTasks||u.role!=='manager')).sort((a,b)=>(rank[a.role]-rank[b.role])||a.id.localeCompare(b.id))[0];
   if(tasks.length&&!replacement)return {status:409,error:'Нет активного сотрудника той же или более высокой роли для передачи задач.'};
   for(const task of tasks){
     task.assigneeUserId=replacement.id;task.assignee=replacement.name;task.employeeId='';task.version=(Number.isSafeInteger(task.version)?task.version:0)+1;

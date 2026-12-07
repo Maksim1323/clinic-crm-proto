@@ -747,3 +747,24 @@
 .staff-row { display:flex; gap:8px; align-items:flex-start; margin-top:8px; flex-wrap:wrap; }
 .staff-person { display:flex; flex-direction:column; align-items:flex-start; gap:6px; min-width:0; max-width:100%; }
 .staff-person-name { max-width:100%; overflow-wrap:anywhere; }
+/* Experimental role screens; authorization remains server-side. */
+header.app-header[hidden], .main-wrap[hidden], .restricted-root [hidden] { display: none !important; }
+.restricted-root { height:100vh; overflow:auto; background:#f5f7fa; color:#1e293b; }
+.restricted-header { min-height:64px; display:flex; gap:20px; align-items:center; justify-content:space-between; padding:0 24px; background:white; border-bottom:1px solid #e2e8f0; }
+.restricted-content { max-width:1300px; margin:0 auto; padding:24px; }
+.restricted-actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 18px; }
+.restricted-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; }
+.restricted-metric,.restricted-panel,.restricted-chats,.restricted-tasks { background:white; border:1px solid #e2e8f0; border-radius:14px; padding:16px; }
+.restricted-metric { display:flex; flex-direction:column; gap:10px; }
+.restricted-metric strong { font-size:20px; }.restricted-note { color:#64748b; font-size:13px; }
+.restricted-layout { display:grid; grid-template-columns:240px minmax(0,1fr); gap:16px; }
+.restricted-chats { display:flex; flex-direction:column; gap:6px; }.restricted-chat { text-align:left; border:0; border-radius:8px; padding:12px; background:#f8fafc; cursor:pointer; }
+.restricted-title { font-size:20px; font-weight:600; }.restricted-messages { min-height:250px; max-height:45vh; overflow:auto; }
+.restricted-in,.restricted-out { white-space:pre-wrap; overflow-wrap:anywhere; padding:8px 12px; border-radius:10px; background:#f1f5f9; }.restricted-out { background:#e0f2fe; }
+.restricted-compose { display:flex; gap:8px; }.restricted-compose textarea { flex:1; min-height:70px; border:1px solid #cbd5e1; border-radius:8px; padding:8px; }
+.restricted-item { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px; border-bottom:1px solid #e2e8f0; }.restricted-error { color:#be123c; }
+@media(max-width:700px){ .restricted-layout { grid-template-columns:1fr; }.restricted-header{padding:10px 14px;flex-wrap:wrap}.restricted-content{padding:14px} }
+.restricted-finance { background:#fff; border:1px solid #e2e8f0; border-radius:14px; padding:16px; margin:20px 0; }
+.restricted-finance-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:16px 0; }
+.restricted-finance-field { display:flex; flex-direction:column; gap:6px; font-size:13px; color:#475569; }
+.restricted-finance-field input,.restricted-finance input[type=month] { border:1px solid #cbd5e1; border-radius:8px; padding:8px; color:#1e293b; }

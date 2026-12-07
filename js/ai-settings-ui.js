@@ -3,7 +3,7 @@
  const el=id=>document.getElementById(id);let version=0,versions=[],staff=[],restoredFrom=null,request=0,loading=false;
  const message=(id,value)=>{el(id).textContent=value;};
  function invalidate(){if(loading)return;++request;restoredFrom=null;el('ai-publish').disabled=true;message('ai-result','Настройки изменены. Повторите проверку.');}
- function fillStaff(select,selected){select.replaceChildren(new Option('Не назначен',''));staff.filter(u=>u.active).forEach(u=>select.add(new Option(u.name,u.id)));if(selected&&!staff.some(u=>u.id===selected&&u.active))select.add(new Option('Неактивный сотрудник',selected));select.value=selected||'';}
+ function fillStaff(select,selected){select.replaceChildren(new Option('Не назначен',''));const eligible=staff.filter(u=>u.active&&(!window.crmUser?.restrictedMode||u.role!=='manager'));eligible.forEach(u=>select.add(new Option(u.name,u.id)));if(selected&&!eligible.some(u=>u.id===selected))select.add(new Option('Недоступный сотрудник',selected));select.value=selected||'';}
  function createRule(rule={phrase:'',assigneeUserId:''}){
   const row=document.createElement('div');row.className='form-grid';row.style.margin='8px 0';
   const a=document.createElement('div');a.className='form-field';const text=document.createElement('input');text.placeholder='Фраза в сообщении';text.maxLength=80;text.value=rule.phrase;text.setAttribute('aria-label','Фраза для передачи');a.append(text);
