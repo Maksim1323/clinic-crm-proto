@@ -366,7 +366,7 @@ function createServer(options={}) {
       }
 
       if(testRestrictedRoles&&req.method==='GET'&&pathname==='/api/manage/overview'){
-        const r=await tx((s,u)=>u.role==='manager'?response(200,managementOverview.overview(s,Date.now())):error(403,'Только управляющий.'));return json(res,r.status,r.data);
+        const r=await tx((s,u)=>u.role==='manager'?response(200,managementOverview.withheld()):error(403,'Только управляющий.'));return json(res,r.status,r.data);
       }
       if(testRestrictedRoles&&pathname==='/api/manage/finance'&&['GET','PUT'].includes(req.method)){
         const payload=req.method==='PUT'?await body(req):null,period=new URL(req.url,'http://localhost').searchParams.get('period');

@@ -12,4 +12,7 @@ function overview(state,now){
    openTasks:band(tasks.filter(t=>!t.done).length),overdueTasks:band(overdue)
  },unavailable:['revenue','expenses','balances','financial_plan','average_check','conversion','clinician_utilization','visits','cancellations','quality','causal_analysis']};
 }
-module.exports={overview};
+// Safe placeholder: the existing coarsened counts are not proven anonymous.
+// Never calculate them when returning this response.
+function withheld(){return {period:'all_time',privacy:'withheld_pending_privacy_review',minimumGroupSize:null,metrics:{conversations:null,awaitingEmployee:null,openTasks:null,overdueTasks:null},unavailable:['revenue','expenses','balances','financial_plan','average_check','conversion','clinician_utilization','visits','cancellations','quality','causal_analysis']};}
+module.exports={overview,withheld};

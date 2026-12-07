@@ -10,11 +10,10 @@
  const box=id=>root?.querySelector('[data-box="'+id+'"]');
  function region(parent,id,cls){const n=node('div',cls);n.dataset.box=id;parent.append(n);return n;}
  function error(e){if(root&&e.message!=='session_changed')box('error').textContent=e.message;}
- function band(x){return x?x.from+'–'+x.to:'Недостаточно данных';}
  async function manager(){
   const ticket=epoch,data=await window.crmApi('/api/manage/overview');if(ticket!==epoch||!root)return;
-  const target=box('metrics');target.replaceChildren();
-  for(const [key,label] of [['conversations','Диалоги'],['awaitingEmployee','Ожидают сотрудника'],['openTasks','Открытые задачи'],['overdueTasks','Просроченные задачи']]){const card=node('div','restricted-metric');card.append(node('span','',label),node('strong','',band(data.metrics[key])));target.append(card);}
+  // Do not render unreviewed chat/task aggregates, even if an older API returns them.
+  box('metrics').textContent=data.privacy==='withheld_pending_privacy_review'?'Показатели временно недоступны до проверки защиты данных.':'Показатели недоступны.';
  }
  function financePanel(parent){
   const area=region(parent,'finance','restricted-finance');area.append(node('h2','','Финансы за месяц'),node('p','restricted-note','Ручной ввод агрегированных данных управляющим. Не вводите сведения о пациентах. Данные не сверены с кассой или банком.'));
@@ -55,7 +54,7 @@
   const main=node('div','restricted-content');root.append(main);region(main,'error','restricted-error').setAttribute('role','alert');
   if(user.role==='manager'){
    const actions=node('div','restricted-actions');actions.append(button('Сотрудники',()=>window.crmOpenStaff()),button('Правила ИИ и передачи',()=>window.crmOpenAiSettings()));main.append(actions,node('h1','','Управление клиникой'));region(main,'metrics','restricted-metrics');
-   main.append(node('p','restricted-note','Диапазоны приблизительные; значения малых групп скрыты. Повторные сравнения не гарантируют анонимность.'));financePanel(main);
+   financePanel(main);
    main.append(node('h2','','Показатели без источника'),node('p','restricted-note','Автоматические данные кассы и банка, конверсия, загрузка врачей, явки, отмены и качество пока недоступны: источники не подключены.'));
    document.getElementById('crm-audit-toggle').hidden=true;document.getElementById('staff-role').add(new Option('Оператор','operator'));
   }else{
