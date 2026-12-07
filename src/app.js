@@ -21,6 +21,8 @@ const patientSearch=require('./workflow/patient-search');
 const staffAssistant=require('./workflow/staff-assistant');
 const telegramPatient=require('./workflow/telegram-patient');
 const personalCardVisibility=require('./workflow/personal-card-visibility');
+const restrictedRoles=require('./workflow/restricted-role-routes');
+const managementOverview=require('./workflow/management-overview');
 const {isDeepStrictEqual}=require('node:util');
 
 function createServer(options={}) {
@@ -32,6 +34,11 @@ function createServer(options={}) {
   const vaultIssue='Хранилище паролей не настроено или ключ не подходит. Проверьте STAFF_PASSWORD_VAULT_KEY в Render.';
   const config=readConfig(env,options.dataFile),{admin,tg,hookSecret,baseUrl,autoEnabled}=config;
   if(hashOnlyPasswords&&(config.databaseUrl||config.requireDatabase||options.testStore||!options.dataFile))throw Error('hash_only_test_requires_disposable_file');
+  // Not selectable by environment or standard startup. Isolated tests only;
+  // this boundary is incomplete until role UI and all workflows are audited.
+  const testRestrictedRoles=options.testRestrictedRoles===true;
+  if(testRestrictedRoles&&(config.databaseUrl||config.requireDatabase||options.testStore||options.tenantStore||options.testOrganizations||!options.dataFile||typeof options.fetch!=='function'))throw Error('restricted_roles_test_requires_disposable_file_and_fake_fetch');
+  const validStaffRole=role=>identity.ROLES.has(role)||(testRestrictedRoles&&role==='operator');
   // Internal tenant adapter only: ordinary startup cannot select it yet. Keep
   // every unscoped access forbidden even if the injected adapter has one.
   const tenantStore=options.tenantStore||null;
@@ -226,9 +233,10 @@ function createServer(options={}) {
       }
       const token=(req.headers.authorization||'').replace(/^Bearer /,'');let actor;
       const scoped=tenantStore||testOrganizations;
+      const authorized=(s,u,fn)=>{if(testRestrictedRoles&&(!restrictedRoles.allowed(u.role,req.method,pathname)||(pathname==='/api/manage/staff-credentials'&&!hashOnlyPasswords)))throw deny(403,'Недостаточно прав.');actor=u;return fn(s,u);};
       const tx=fn=>scoped
-        ?scoped.transactByToken(token,(s,u)=>{actor=u;return fn(s,u);}).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
-        :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');actor=u;return fn(s,u);});
+        ?scoped.transactByToken(token,(s,u)=>authorized(s,u,fn)).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
+        :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');return authorized(s,u,fn);});
       await tx(()=>null);
       if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>identity.publicUser(u)));
       if(req.method==='POST'&&pathname==='/api/auth/logout'){await tx((s,u)=>{delete s.staffSessions[identity.hash(token)];identity.audit(s,u,'logout','auth','');});return json(res,200,{ok:true});}
@@ -260,8 +268,8 @@ function createServer(options={}) {
       if(req.method==='GET'&&pathname==='/api/staff')return json(res,200,await tx(s=>Object.values(s.staffUsers).map(u=>({id:u.id,name:u.name,role:u.role,active:u.active}))));
       if(req.method==='GET'&&pathname==='/api/manage/staff'){const r=await tx((s,u)=>u.role==='manager'?{users:Object.values(s.staffUsers).map(identity.publicUser),vaultReady:hashOnlyPasswords||vault.usable(s,vaultKey),hashOnlyPasswords}:null);return r?json(res,200,r):fail(res,403,'Только управляющий.');}
       if(req.method==='POST'&&pathname==='/api/manage/staff'){
-        const d=await body(req),problem=identity.credentials(d.login,d.name,d.password);if(problem||!identity.ROLES.has(d.role))return fail(res,400,problem||'Укажите роль.');const secret=await identity.passwordHash(d.password);
-        const r=await tx((s,u)=>{if(u.role!=='manager')return {error:'Только управляющий.'};if(!hashOnlyPasswords&&(s.staffPasswordVault||(config.requireDatabase&&d.role!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.create(s,{...d,secret},u);if(!hashOnlyPasswords&&!result.error&&d.role!=='manager'&&vaultKey)vault.put(s,vaultKey,s.staffUsers[result.user.id],d.password);return result;});return r.error?fail(res,actor.role==='manager'?400:403,r.error):json(res,200,r);
+        const d=await body(req),problem=identity.credentials(d.login,d.name,d.password);if(problem||!validStaffRole(d.role))return fail(res,400,problem||'Укажите роль.');const secret=await identity.passwordHash(d.password);
+        const r=await tx((s,u)=>{if(u.role!=='manager')return {error:'Только управляющий.'};if(!hashOnlyPasswords&&(s.staffPasswordVault||(config.requireDatabase&&d.role!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.create(s,{...d,secret},u,{allowOperator:testRestrictedRoles});if(!hashOnlyPasswords&&!result.error&&d.role!=='manager'&&vaultKey)vault.put(s,vaultKey,s.staffUsers[result.user.id],d.password);return result;});return r.error?fail(res,actor.role==='manager'?400:403,r.error):json(res,200,r);
       }
       if(req.method==='GET'&&pathname==='/api/manage/staff-credentials'){
         const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');if(!hashOnlyPasswords&&!vault.usable(s,vaultKey))return error(503,vaultIssue);const users=Object.values(s.staffUsers).filter(x=>x.role!=='manager').map(x=>({...identity.publicUser(x),exportPassword:hashOnlyPasswords?null:vault.get(s,vaultKey,x)}));identity.audit(s,u,'staff_credentials_exported','staff','');return response(200,{users,hashOnlyPasswords});});return json(res,r.status,r.data);
@@ -269,23 +277,23 @@ function createServer(options={}) {
       if(req.method==='POST'&&pathname==='/api/manage/staff-batch'){
         if(actor.role!=='manager')return fail(res,403,'Только управляющий.');const d=await body(req);
         if(!d||typeof d.requestId!=='string'||!/^[a-f0-9]{32}$/.test(d.requestId)||!Array.isArray(d.changes)||d.changes.length>100||!(d.create===null||typeof d.create==='object'&&!Array.isArray(d.create)))return fail(res,400,'Проверьте изменения сотрудников.');
-        const seen=new Set();for(const x of d.changes){if(!x||!identity.VALID_ID.test(x.id)||seen.has(x.id)||!(x.role===undefined||identity.ROLES.has(x.role))||!(x.expectedRole===undefined||identity.ROLES.has(x.expectedRole))||(x.role!==undefined&&x.expectedRole===undefined)||(x.password!==undefined&&(typeof x.password!=='string'||x.password.length<8||Buffer.byteLength(x.password)>512||!(x.expectedPasswordRevision===null||typeof x.expectedPasswordRevision==='string')))||(x.role===undefined&&x.password===undefined))return fail(res,400,'Проверьте изменения сотрудников и пароли (не менее 8 символов).');seen.add(x.id);}
-        if(d.create){const issue=identity.credentials(d.create.login,d.create.name,d.create.password);if(issue||!identity.ROLES.has(d.create.role))return fail(res,400,issue||'Укажите роль.');if(d.create.role==='manager'&&seen.has(actor.id))return fail(res,400,'Сначала отдельно сохраните свои данные, затем создайте управляющего — его доступ нужно скачать до выхода.');}
+        const seen=new Set();for(const x of d.changes){if(!x||!identity.VALID_ID.test(x.id)||seen.has(x.id)||!(x.role===undefined||validStaffRole(x.role))||!(x.expectedRole===undefined||validStaffRole(x.expectedRole))||(x.role!==undefined&&x.expectedRole===undefined)||(x.password!==undefined&&(typeof x.password!=='string'||x.password.length<8||Buffer.byteLength(x.password)>512||!(x.expectedPasswordRevision===null||typeof x.expectedPasswordRevision==='string')))||(x.role===undefined&&x.password===undefined))return fail(res,400,'Проверьте изменения сотрудников и пароли (не менее 8 символов).');seen.add(x.id);}
+        if(d.create){const issue=identity.credentials(d.create.login,d.create.name,d.create.password);if(issue||!validStaffRole(d.create.role))return fail(res,400,issue||'Укажите роль.');if(d.create.role==='manager'&&seen.has(actor.id))return fail(res,400,'Сначала отдельно сохраните свои данные, затем создайте управляющего — его доступ нужно скачать до выхода.');}
         const digest=crypto.createHmac('sha256',token).update(JSON.stringify(d)).digest('hex'),receiptKey=identity.hash(d.requestId);
         const prepared=[];for(const x of d.changes)prepared.push({...x,secret:x.password!==undefined?await identity.passwordHash(x.password):undefined});const createSecret=d.create?await identity.passwordHash(d.create.password):null;
         const r=await tx((s,u)=>{
           if(u.role!=='manager')throw deny(403,'Только управляющий.');s.staffBatchReceipts||={};const old=s.staffBatchReceipts[receiptKey];if(old){if(old.actorId!==u.id||old.digest!==digest)throw deny(409,'Запрос уже использован для других изменений.');return old.result;}
           const now=Date.now();for(const [id,receipt] of Object.entries(s.staffBatchReceipts))if(receipt.at<now-86400000)delete s.staffBatchReceipts[id];if(Object.keys(s.staffBatchReceipts).length>=1000)throw deny(429,'Слишком много операций. Повторите позднее.');
           if(!hashOnlyPasswords&&d.create&&d.create.role!=='manager'&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);
-          let created=null;if(d.create){const made=identity.create(s,{...d.create,secret:createSecret},u);if(made.error)throw deny(409,made.error);created=made.user;if(!hashOnlyPasswords&&d.create.role!=='manager')vault.put(s,vaultKey,s.staffUsers[created.id],d.create.password);}
-          const updated=[];for(const x of prepared.sort((a,b)=>(a.id===u.id)-(b.id===u.id))){const target=s.staffUsers[x.id];if(!hashOnlyPasswords&&(x.secret||(target?.role!=='manager'&&x.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&x.secret&&(x.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,x.id,{role:x.role,secret:x.secret,expectedRole:x.expectedRole,expectedPasswordRevision:x.expectedPasswordRevision});if(result.error)throw deny(result.status,result.error);if(x.secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&x.secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,x.password);updated.push(result.user);}
+          let created=null;if(d.create){const made=identity.create(s,{...d.create,secret:createSecret},u,{allowOperator:testRestrictedRoles});if(made.error)throw deny(409,made.error);created=made.user;if(!hashOnlyPasswords&&d.create.role!=='manager')vault.put(s,vaultKey,s.staffUsers[created.id],d.create.password);}
+          const updated=[];for(const x of prepared.sort((a,b)=>(a.id===u.id)-(b.id===u.id))){if(testRestrictedRoles&&x.id===u.id&&x.role!==undefined&&x.role!==u.role)throw deny(403,'Нельзя изменить собственную роль.');const target=s.staffUsers[x.id];if(!hashOnlyPasswords&&(x.secret||(target?.role!=='manager'&&x.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&x.secret&&(x.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,x.id,{role:x.role,secret:x.secret,expectedRole:x.expectedRole,expectedPasswordRevision:x.expectedPasswordRevision},{allowOperator:testRestrictedRoles});if(result.error)throw deny(result.status,result.error);if(x.secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&x.secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,x.password);updated.push(result.user);}
           const result={created,updated,selfChanged:prepared.some(x=>x.id===u.id)};s.staffBatchReceipts[receiptKey]={actorId:u.id,digest,at:now,result};return result;
         });return json(res,200,r);
       }
       const staffMatch=pathname.match(/^\/api\/manage\/staff\/(u_[a-f0-9]{32})$/);
       if(req.method==='DELETE'&&staffMatch){const d=await body(req);const r=await tx((s,u)=>{const result=identity.removeStaff(s,u,staffMatch[1],d.confirmed);if(!result.error)vault.remove(s,staffMatch[1]);return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
       if(req.method==='POST'&&staffMatch){const d=await body(req);if(d.password!==undefined&&(typeof d.password!=='string'||d.password.length<8||Buffer.byteLength(d.password)>512))return fail(res,400,'Пароль: не менее 8 символов.');const secret=d.password!==undefined?await identity.passwordHash(d.password):undefined;
-        const r=await tx((s,u)=>{const target=s.staffUsers[staffMatch[1]];if(!hashOnlyPasswords&&u.role==='manager'&&(secret||(target?.role!=='manager'&&d.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&secret&&(d.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,staffMatch[1],{role:d.role,active:d.active,name:d.name,secret,expectedRole:d.expectedRole,expectedPasswordRevision:d.expectedPasswordRevision});if(!result.error&&target){if(secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,d.password);}return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
+        const r=await tx((s,u)=>{if(testRestrictedRoles&&staffMatch[1]===u.id&&d.role!==undefined&&d.role!==u.role)return {status:403,error:'Нельзя изменить собственную роль.'};const target=s.staffUsers[staffMatch[1]];if(!hashOnlyPasswords&&u.role==='manager'&&(secret||(target?.role!=='manager'&&d.role==='manager'))&&(s.staffPasswordVault||(config.requireDatabase&&secret&&(d.role||target?.role)!=='manager'))&&!vault.usable(s,vaultKey))throw deny(503,vaultIssue);const result=identity.setupRoles(s,u,staffMatch[1],{role:d.role,active:d.active,name:d.name,secret,expectedRole:d.expectedRole,expectedPasswordRevision:d.expectedPasswordRevision},{allowOperator:testRestrictedRoles});if(!result.error&&target){if(secret||target.role==='manager')vault.remove(s,target.id);if(!hashOnlyPasswords&&secret&&target.role!=='manager'&&vaultKey)vault.put(s,vaultKey,target,d.password);}return result;});return r.error?fail(res,r.status,r.error):json(res,200,r);}
       if(req.method==='GET'&&pathname==='/api/manage/audit'){const r=await tx((s,u)=>u.role==='manager'?s.audit.slice(-500).reverse():null);return r?json(res,200,{items:r}):fail(res,403,'Только управляющий.');}
       if(req.method==='POST'&&pathname==='/api/auth/preferences'){const d=await body(req),allowed=['name','phone','age','gender','channel','admin','doctor','stage','bonuses','nps','nospam','inclinic','plan','note'];if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).some(k=>!allowed.includes(k)||typeof d[k]!=='boolean'))return fail(res,400,'Проверьте настройки.');const result=await tx((s,u)=>{u.preferences={...d};identity.audit(s,u,'preferences_updated','staff',u.id);return identity.publicUser(u);});return json(res,200,{user:result});}
 
@@ -344,6 +352,17 @@ function createServer(options={}) {
           const saved=manual.save(s,'task',p.taskId,{record:task,expectedVersion:null},u);if(saved.status!==200)return saved;p.created=true;identity.audit(s,u,'staff_assistant_task_confirmed','task',p.taskId);return response(200,{task:saved.data.record});});return json(res,result.status,result.data);
       }
 
+      if(testRestrictedRoles&&req.method==='GET'&&pathname==='/api/manage/overview'){
+        const r=await tx((s,u)=>u.role==='manager'?response(200,managementOverview.overview(s,Date.now())):error(403,'Только управляющий.'));return json(res,r.status,r.data);
+      }
+      if(testRestrictedRoles&&req.method==='GET'&&pathname==='/api/operator/tasks'){
+        const r=await tx((s,u)=>{if(u.role!=='operator')return error(403,'Только оператор.');return response(200,{items:Object.values(s.manualTasks||{}).filter(t=>t.assigneeUserId===u.id).map(restrictedRoles.operatorTask)});});return json(res,r.status,r.data);
+      }
+      const operatorTaskMatch=testRestrictedRoles&&pathname.match(/^\/api\/operator\/tasks\/(t_[a-f0-9]{32})\/complete$/);
+      if(operatorTaskMatch&&req.method==='POST'){
+        const d=await body(req);if(!d||typeof d.done!=='boolean'||!Number.isSafeInteger(d.expectedVersion)||Object.keys(d).some(k=>!['done','expectedVersion'].includes(k)))return fail(res,400,'Проверьте данные задачи.');
+        const r=await tx((s,u)=>{if(u.role!=='operator')return error(403,'Только оператор.');const task=s.manualTasks?.[operatorTaskMatch[1]];if(!task||task.assigneeUserId!==u.id)return error(404,'Задача не найдена.');if(task.version!==d.expectedVersion)return error(409,'Задача изменилась. Откройте её заново.');if(task.done!==d.done){task.done=d.done;task.version++;identity.audit(s,u,'operator_task_status_changed','task',task.id);}return response(200,{task:restrictedRoles.operatorTask(task)});});return json(res,r.status,r.data);
+      }
       if(req.method==='GET'&&pathname==='/api/patients/search'){
         const q=new URL(req.url,'http://localhost').searchParams.get('q')||'';if(q.length>100)return fail(res,400,'Слишком длинный запрос.');
         return json(res,200,{items:await tx(s=>patientSearch.search(s,q))});
@@ -379,7 +398,7 @@ function createServer(options={}) {
         try{const orgId=await testOrganizations.organizationForToken(token);testChatBotReady=!!await testBots.credentials(orgId);}
         catch(e){if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;}
       }
-      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];return !c?error(404,'Чат не найден'):response(200,{id:c.id,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive:!!(autoEnabled&&(tg||testChatBotReady)&&c.mode==='waiting'&&!c.waitingPaused),...telegramPatient.view(c,u),patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,'tg_'+id)});});return json(res,result.status,result.data);}
+      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');const waitingAiActive=!!(autoEnabled&&(tg||testChatBotReady)&&c.mode==='waiting'&&!c.waitingPaused);if(testRestrictedRoles&&u.role==='operator')return response(200,restrictedRoles.operatorConversation(c,u,autoEnabled,waitingAiActive));return response(200,{id:c.id,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive,...telegramPatient.view(c,u),patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,'tg_'+id)});});return json(res,result.status,result.data);}
       if(req.method==='POST'&&action==='assign'){const d=await body(req);if(typeof d.assigneeUserId!=='string')return fail(res,400,'Выберите сотрудника.');const r=await tx((s,u)=>{const c=s.conversations[id];if(!c)return error(404,'Чат не найден');if(d.assigneeUserId&&(!identity.VALID_ID.test(d.assigneeUserId)||!s.staffUsers[d.assigneeUserId]?.active))return error(400,'Выберите активного сотрудника.');c.assigneeUserId=d.assigneeUserId;identity.audit(s,u,'conversation_assigned','conversation',id);return response(200,{ok:true});});return json(res,r.status,r.data);}
       if(req.method==='POST'&&['take','resume'].includes(action)){
         const result=await tx(state=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
