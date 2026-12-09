@@ -25,7 +25,7 @@ npm run test:ui
 index.html, css/, js/        Статический интерфейс и GitHub Pages
 ident-amocrm-ai.html        Сохранённый прежний отдельный прототип
 src/server.js               Запуск Node.js
-src/app.js                  Маршруты, webhook и тестовая очередь
+src/app.js                  Маршруты, webhook и очередь ответов
 src/config.js               Настройки из окружения
 src/integrations/           Telegram, ИИ-провайдеры и HTTP-клиент
 certs/                      Публичный корневой сертификат для GigaChat
@@ -41,6 +41,10 @@ docs/                       Архитектура, запуск и тестир
 - [Архитектура и ограничения](docs/architecture.md)
 - [Конституция ИИ-ассистента](docs/ai-constitution.md)
 - [Безопасность и незакрытые требования](docs/security.md)
+- [Сверка с 9-этапным планом](docs/plan-9-stage-comparison.md)
+- [Статус ролей и обычного профиля hash-only](docs/roles-management-stage-progress.md)
+- [План полномочий, паролей и безопасного переключения](docs/roles-management-work-plan.md)
+- [Уточнённый план: функции сотрудников и подключение расписания МИС](docs/staff-workflow-plan.md)
 - [Резервное копирование и тренировочное восстановление](docs/backup-recovery.md)
 
 ## Важно

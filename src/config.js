@@ -6,6 +6,8 @@ function readConfig(env, dataFile) {
     file: dataFile || env.DATA_FILE || '/tmp/clinic-crm-demo.json',
     databaseUrl: env.DATABASE_URL || '',
     requireDatabase: !!env.RENDER,
+    staffAccessMode: String(env.CRM_STAFF_ACCESS_MODE || 'legacy').trim().toLowerCase(),
+    staffPasswordMode: String(env.CRM_STAFF_PASSWORD_MODE || 'legacy-vault').trim().toLowerCase(),
     admin: env.ADMIN_TOKEN || '',
     tg: env.TELEGRAM_BOT_TOKEN || '',
     hookSecret: env.TELEGRAM_WEBHOOK_SECRET || '',

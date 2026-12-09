@@ -97,15 +97,14 @@
             </div>
             <div class="history-feed" id="history-feed"></div>
             <div class="action-bar">
-              <button type="button" onclick="actionBookMIS()">📝 Согласовать запись</button>
-              <button type="button" onclick="actionPlan()">📄 План лечения</button>
-              <button type="button" onclick="actionReminder()">🔔 Напоминание</button>
+              <button type="button" onclick="crmOpenAvailability()">🗓 Проверить окна</button>
+              <button type="button" disabled title="План лечения не подключён к CRM">📄 План лечения не подключён</button>
+              <button type="button" onclick="actionCreateTask()">✅ Создать задачу</button>
               <button type="button" onclick="openStageModal()">🔄 Статус</button>
-              <button type="button" class="danger" onclick="demoEscalation()">🚩 Эскалация</button>
             </div>
             <div class="composer">
-              <textarea id="msg-input" rows="1" placeholder="Написать сообщение пациенту..." onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendMessage();}"></textarea>
-              <button class="composer-send" onclick="sendMessage()">Отправить</button>
+              <textarea id="msg-input" rows="1" placeholder="Внутренняя заметка сотрудника — пациенту не отправляется" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();savePatientNote();}"></textarea>
+              <button class="composer-send" onclick="savePatientNote()">Сохранить заметку</button>
             </div>
           </div>
 
@@ -114,7 +113,7 @@
           <div class="profile-card-head">
             <div>
               <h2>Карточка пациента</h2>
-              <div class="sub">Единый профиль</div>
+              <div class="sub">Ручная карточка · не объединена с Telegram</div>
             </div>
             <button type="button" class="profile-menu" onclick="openPatientModal('edit')" title="Меню">⋯</button>
           </div>
@@ -194,7 +193,7 @@
         </div>
         <div class="content-row">
           <div class="card history-card">
-            <div class="history-feed" id="tg-messages" aria-label="Переписка"><div class="ch-preview">Выберите тестовый диалог.</div></div>
+            <div class="history-feed" id="tg-messages" aria-label="Переписка"><div class="ch-preview">Выберите диалог.</div></div>
             <div class="composer"><textarea id="tg-input" rows="2" placeholder="Проверьте и отредактируйте ответ перед отправкой..."></textarea><button type="button" class="composer-send" id="tg-send-btn" onclick="tgSend()" disabled>Отправить</button></div>
           </div>
           <div class="card actions-card" style="width:260px"><div class="ai-panel"><div class="ai-panel-head"><span class="ai-badge">ИИ</span><span>Статус диалога</span></div><div class="ai-title" id="tg-handoff-status">Выберите чат</div><div class="ai-body" id="tg-handoff-reason">Причина передачи появится здесь.</div><div class="ai-body" style="margin-top:10px;font-weight:600">Краткое содержание переписки</div><div class="ai-body" id="tg-handoff-summary" role="status" style="margin-top:4px;white-space:pre-wrap"></div><button type="button" class="badge" id="tg-summary-retry" onclick="tgRetrySummary()" style="display:none;margin-top:8px">Повторить пересказ</button><div class="ai-actions"><button type="button" class="confirm" id="tg-take" onclick="tgTake()" style="display:none">Взять в работу</button><button type="button" id="tg-resume" onclick="tgResume()" style="display:none">Вернуть ИИ</button></div></div><div class="tg-card-hint" style="margin-top:16px">Задачи этого чата</div><div id="tg-linked-tasks"></div><button type="button" class="badge" onclick="tgTaskForChat()">+ Задача</button><div class="actions-hint">При открытии чата последние сообщения передаются выбранному ИИ-провайдеру для пересказа. Только тестовые данные; сводка может ошибаться — проверьте переписку.</div></div>
@@ -362,8 +361,10 @@
   </div>
   <div class="modal-bg" id="crm-staff-modal" onclick="if(event.target===this)crmCloseStaff()"><div class="modal wide"><h3>Сотрудники</h3><div id="crm-staff-list"></div><h3 style="margin-top:16px">Добавить сотрудника</h3><div class="form-grid"><div class="form-field"><label for="staff-name">ФИО</label><input id="staff-name" maxlength="100" /></div><div class="form-field"><label for="staff-role">Роль</label><select id="staff-role"><option value="administrator">Администратор</option><option value="curator">Куратор</option><option value="manager">Управляющий</option></select></div></div><p id="staff-error" role="alert" style="color:#e11d48;font-size:12px"></p><div class="modal-actions"><button type="button" id="crm-audit-toggle" aria-expanded="false" aria-controls="crm-audit-list" onclick="crmShowAudit()">Журнал</button><button type="button" id="staff-download" onclick="crmDownloadStaff()">Скачать Excel</button><button type="button" id="staff-save" class="ok" onclick="crmSaveStaff()">Сохранить изменения</button></div><div id="crm-audit-list" hidden style="font-size:12px;white-space:pre-wrap;margin-top:8px"></div></div></div>
   <div class="modal-bg" id="crm-assistant-modal" onclick="if(event.target===this)crmCloseAssistant()"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="crm-assistant-title">
-    <h3 id="crm-assistant-title">ИИ-помощник сотрудника</h3><p style="font-size:12px;color:#64748b;margin:8px 0">Поиск пациента, мои задачи, пересказ или предложение задачи по выбранному Telegram-диалогу. Пересказ и черновик передают последние сообщения выбранному ИИ-провайдеру. Только тестовые данные; проверяйте результат по оригиналу.</p>
-    <p id="assistant-context" style="font-size:12px;color:#64748b"></p><div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0"><button type="button" class="badge" onclick="crmAssistantExample('Найди пациента по имени ')">Найти пациента</button><button type="button" class="badge" onclick="crmAssistantExample('Покажи мои открытые задачи')">Мои задачи</button><button type="button" class="badge" onclick="crmAssistantExample('Подготовь задачу по этому диалогу')">Подготовить задачу</button><button type="button" class="badge" onclick="crmAssistantExample('Кратко перескажи переписку')">Пересказать переписку</button></div>
+    <h3 id="crm-assistant-title">ИИ-помощник сотрудника</h3><p style="font-size:12px;color:#64748b;margin:8px 0">Поиск пациента, задачи, окна из вручную загруженного CSV, пересказ или предложение задачи по выбранному Telegram-диалогу. Пересказ и черновик передают сообщения выбранному ИИ-провайдеру. Данные расписания не обновляются онлайн и не создают запись; перед ответом пациенту сотрудник обязан проверить слот в МИС. Используйте только тестовые данные.</p>
+    <p id="assistant-context" style="font-size:12px;color:#64748b"></p><div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0"><button type="button" class="badge" onclick="crmAssistantExample('Найди пациента по имени ')">Найти пациента</button><button type="button" class="badge" onclick="crmAssistantExample('Покажи мои открытые задачи')">Мои задачи</button><button type="button" class="badge" onclick="crmAssistantExample('Покажи свободные окна')">Проверить окна</button><button type="button" class="badge" onclick="crmAssistantExample('Подготовь задачу по этому диалогу')">Подготовить задачу</button><button type="button" class="badge" onclick="crmAssistantExample('Кратко перескажи переписку')">Пересказать переписку</button></div>
+    <p id="availability-source-status" role="status" style="font-size:12px;color:#92400e;margin:6px 0"></p>
+    <section id="availability-import-panel" hidden style="border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin:8px 0"><details><summary>Загрузить ручную выгрузку расписания (только управляющий)</summary><p style="font-size:12px;color:#64748b;margin:8px 0">Загрузка полностью заменит прежний график. CSV должен содержать только свободные интервалы конкретной услуги, без пациентов: врач, услуга, филиал, дата, начало, конец, часовой пояс. Это не онлайн-синхронизация с МИС.</p><div class="modal-actions"><button type="button" onclick="crmDownloadAvailabilityTemplate()">Скачать пустой шаблон CSV</button><input id="availability-csv-file" type="file" accept=".csv,text/csv" aria-label="CSV-выгрузка расписания" /><button type="button" class="ok" id="availability-import-button" onclick="crmImportAvailability()">Загрузить CSV</button></div><p id="availability-import-feedback" role="status" style="font-size:12px;margin-top:8px"></p></details></section>
     <div id="assistant-feed" role="log" aria-live="polite" style="max-height:34vh;overflow:auto;white-space:pre-wrap;font-size:13px;border:1px solid #e2e8f0;border-radius:10px;padding:10px;min-height:90px"></div>
     <div class="form-field" style="margin-top:10px"><label for="assistant-input">Текстовый запрос</label><textarea id="assistant-input" maxlength="500" rows="2" placeholder="Например: Найди пациента Иван"></textarea></div><p id="assistant-error" role="alert" style="color:#e11d48;font-size:12px"></p>
     <div class="modal-actions"><button type="button" onclick="crmCloseAssistant()">Закрыть</button><button type="button" class="ok" id="assistant-send" onclick="crmAssistantSend()">Отправить</button></div>

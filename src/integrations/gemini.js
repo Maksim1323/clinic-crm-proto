@@ -20,7 +20,7 @@ function createGemini(external, model, apiKey) {
     return candidate?.content?.parts?.filter(part => !part.thought).map(part => part.text || '').join('').trim() || '';
   }
   async function decide(history, options={}) {
-    const raw = await generate(modelPrompt(options.waiting ? WAITING_PROMPT : AUTO_PROMPT, options.clinic), 'История тестового диалога:\n' + history, {
+    const raw = await generate(modelPrompt(options.waiting ? WAITING_PROMPT : AUTO_PROMPT, options.clinic), 'История диалога:\n' + history, {
       responseMimeType: 'application/json', maxOutputTokens: 2048
     });
     const decision = JSON.parse(raw);

@@ -8,9 +8,13 @@
     const incoming=c.messages.filter(m=>m.direction==='in').slice(-3).map(m=>m.text.slice(0,400));
     return incoming.length ? 'Последние сообщения собеседника: ' + incoming.join(' | ') : 'Сообщений пока нет.';
   }
+  function existingBooking(text) {
+    const t=String(text).toLowerCase().replaceAll('ё','е');
+    return /(?:у меня|у нас|моя|мой|мою|моей)\s+(?:(?:на\s+\S+|уже)\s+)?(?:есть\s+)?(?:запись|прием|визит|талон)|(?:запись|прием|визит|талон).{0,30}(?:уже\s+)?(?:есть|подтвержден|назначен|стоит)|(?:уже\s+)?(?:записан[аоы]?|записал(?:ся|ась|ись)?)(?=\s|$|[,.!?])/.test(t);
+  }
   function bookingQuestion(text) {
     const t=String(text).toLowerCase().replaceAll('ё','е');
-    return /(перенес|перенос|отмен|измен|сдвин|перезапис).{0,35}(запис|визит|прием)|(?:запис|визит|прием).{0,35}(перенес|перенос|отмен|измен|сдвин|перезапис)|уже записан/.test(t);
+    return /(перенес|перенос|отмен|измен|сдвин|перезапис|передвин|поменя).{0,50}(запис|визит|прием|дата|время)|(?:запис|визит|прием|дата|время).{0,50}(перенес|перенос|отмен|измен|сдвин|перезапис|передвин|поменя)|уже записан/.test(t)||existingBooking(t);
   }
   function trigger(text) {
     const t=String(text).toLowerCase().replaceAll('ё','е');
@@ -23,6 +27,7 @@
       [/(перенест|перенос|отмен(ить|а|яю)|изменить|отменяю).{0,35}(запис|визит|прием)|(?:запис|визит|прием).{0,35}(перенест|перенос|отмен|изменить)|уже записан/,'Изменение существующей записи — нужен сотрудник']
     ];
     for (const [pattern,reason] of rules) if(pattern.test(t))return reason;
+    if(existingBooking(t))return 'Вопрос по существующей записи — нужен сотрудник';
     return null;
   }
   // Guards are conservative and do not replace clinical validation.

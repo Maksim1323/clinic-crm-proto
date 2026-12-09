@@ -1,7 +1,6 @@
 'use strict';
-// Internal testing boundary: deny by default and re-check on every transaction.
-// This does not grant production access. The operator and manager interfaces
-// need additional work before this mode can be enabled outside disposable tests.
+// Role boundary for the restricted staff-access profile. Deny by default and
+// re-check on every transaction; the UI is never an authorization boundary.
 function allowed(role,method,path){
  if(role==='administrator'||role==='curator')return true;
  if(method==='GET'&&path==='/api/auth/me'||method==='POST'&&['/api/auth/logout','/api/auth/password'].includes(path))return true;
@@ -28,6 +27,20 @@ function allowed(role,method,path){
 // Staff account configuration is not a patient-data DTO: personal card display
 // settings can contain patient and chat references, even for a manager.
 function staffAccount(user){return {id:user.id,login:user.login,name:user.name,role:user.role,active:user.active,passwordRevision:user.passwordRevision||null};}
+function readiness(state,config={}){
+ const users=Object.values(state.staffUsers||{}),managerIds=new Set(users.filter(u=>u.role==='manager').map(u=>u.id)),rules=Array.isArray(config.rules)?config.rules:[];
+ const assigned=items=>items.filter(item=>managerIds.has(item.assigneeUserId)).length;
+ return {
+  hasUsers:users.length>0,
+  activeManagers:users.filter(u=>u.role==='manager'&&u.active).length,
+  managerTasks:assigned(Object.values(state.manualTasks||{})),
+  managerPatients:assigned(Object.values(state.manualPatients||{})),
+  managerConversations:assigned(Object.values(state.conversations||{})),
+  managerDefaultAssignee:managerIds.has(config.defaultAssignee)?1:0,
+  managerRuleAssignees:rules.filter(rule=>managerIds.has(rule.assigneeUserId)).length
+ };
+}
+function readyToEnable(result){return (!result.hasUsers||result.activeManagers>0)&&result.managerTasks===0&&result.managerPatients===0&&result.managerConversations===0&&result.managerDefaultAssignee===0&&result.managerRuleAssignees===0;}
 function operatorTask(task){return {id:task.id,title:task.title,dueAt:task.dueAt||null,due:task.due||'без срока',done:!!task.done,version:task.version};}
 function operatorConversation(c,user,autoEnabled,waitingAiActive){return {id:c.id,name:c.name,messages:c.messages.map(m=>({id:m.id,direction:m.direction,text:m.text,at:m.at,author:m.author})),mode:c.mode||'ai',handoff:c.handoff?{reason:c.handoff.reason||'',summary:c.handoff.summary||'',at:c.handoff.at||null}:null,autoEnabled,waitingAiActive,user:{id:user.id,name:user.name,role:user.role}};}
-module.exports={allowed,staffAccount,operatorTask,operatorConversation};
+module.exports={allowed,staffAccount,readiness,readyToEnable,operatorTask,operatorConversation};

@@ -52,7 +52,7 @@ function createAI(config, external, callFetch) {
     return content.trim();
   }
   async function decide(history, options={}) {
-    const result = JSON.parse(await generate(modelPrompt(options.waiting ? WAITING_PROMPT : AUTO_PROMPT, options.clinic), 'История тестового диалога:\n'+history, 1200));
+    const result = JSON.parse(await generate(modelPrompt(options.waiting ? WAITING_PROMPT : AUTO_PROMPT, options.clinic), 'История диалога:\n'+history, 1200));
     if (!result || !['reply','handoff'].includes(result.action) || typeof result.reply !== 'string' || typeof result.reason !== 'string' || typeof result.summary !== 'string') throw new Error('invalid_response');
     return result;
   }

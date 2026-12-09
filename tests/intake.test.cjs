@@ -25,31 +25,34 @@ test('Запись и цены: уточнение только отсутств
   assert.match(trigger('Позовите администратора'),/сотрудника/);
 });
 
-test('Тестовый Telegram: уточнение, передача с контекстом, приоритет безопасности',async t=>{
+test('Telegram: уточнение в существующем чате; первичное обращение сразу передаётся сотруднику',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-intake-'));
   const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890';
-  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,AI_PROVIDER:'gigachat',GIGACHAT_AUTH_KEY:'fake',AI_AUTO_REPLY:'true'};
+  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
   const sent=[];let aiCalls=0;
   const mock=async(url,opts)=>{
     if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({ok:true,result:{message_id:100+sent.length}})};}
-    aiCalls++;throw new Error('Шаблонный сценарий не должен обращаться к модели');
+    if(url.includes('generateContent')){aiCalls++;return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Здравствуйте! Чем могу помочь?',reason:'',summary:''})}]}}]})};}
+    throw new Error('unexpected external request');
   };
   const app=createServer({env,fetch:mock,dataFile:path.join(dir,'data.json')});await new Promise(r=>app.listen(0,'127.0.0.1',r));
   t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const root='http://127.0.0.1:'+app.address().port;let id=1;
-  async function incoming(chat,text){const n=id++;let res=await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:n,message:{message_id:n,chat:{id:chat,type:'private'},text}})});assert.equal(res.status,200);}
+  async function incoming(chat,text){const n=id++;const res=await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:n,message:{message_id:n,chat:{id:chat,type:'private'},text}})});assert.equal(res.status,200);}
   async function chat(id){return (await (await fetch(root+'/api/telegram/conversations/'+id,{headers:{Authorization:'Bearer '+token}})).json());}
   async function wait(cond){for(let i=0;i<200;i++){if(await cond())return;await new Promise(r=>setTimeout(r,5));}assert.fail('не дождались ответа');}
-  await incoming(123,'хочу записаться на приём');await wait(()=>sent.length===1);assert.match(sent[0].text,/какой приём/);assert.equal((await chat(123)).mode,'ai');
-  await incoming(123,'чистка');await wait(()=>sent.length===2);assert.match(sent[1].text,/какой день и время/);assert.equal((await chat(123)).mode,'ai');
-  await incoming(123,'завтра в 18:00');await wait(()=>sent.length===3);assert.match(sent[2].text,/передан сотруднику/);
+  const sentTo=id=>sent.filter(message=>String(message.chat_id)===String(id));
+  await incoming(123,'Здравствуйте');await wait(()=>sentTo(123).length===1);assert.equal((await chat(123)).mode,'ai');
+  await incoming(123,'хочу записаться на приём');await wait(()=>sentTo(123).length===2);assert.match(sentTo(123)[1].text,/какой приём/);assert.equal((await chat(123)).mode,'ai');
+  await incoming(123,'чистка');await wait(()=>sentTo(123).length===3);assert.match(sentTo(123)[2].text,/какой день и время/);
+  await incoming(123,'завтра в 18:00');await wait(()=>sentTo(123).length===4);assert.match(sentTo(123)[3].text,/передан сотруднику/);
   let c=await chat(123);assert.equal(c.mode,'waiting');assert.match(c.handoff.reason,/Запись/);assert.match(c.handoff.summary,/чистка/);assert.match(c.handoff.summary,/завтра/);
-  await incoming(124,'сколько стоит?');await wait(()=>sent.length===4);assert.match(sent[3].text,/какая услуга/);assert.equal((await chat(124)).mode,'ai');
-  await incoming(124,'чистка');await wait(()=>sent.length===5);c=await chat(124);assert.equal(c.mode,'waiting');assert.match(c.handoff.summary,/чистка/);
-  await incoming(125,'сколько стоит чистка?');await wait(()=>sent.length===6);assert.equal((await chat(125)).mode,'waiting');
-  await incoming(126,'хочу записаться на чистку завтра');await wait(()=>sent.length===7);assert.equal((await chat(126)).mode,'waiting');
-  await incoming(127,'хочу записаться');await wait(()=>sent.length===8);await incoming(127,'болит зуб');await wait(()=>sent.length===9);assert.match((await chat(127)).handoff.reason,/Медицинский/);
-  await incoming(128,'сколько стоит?');await wait(()=>sent.length===10);await incoming(128,'позовите администратора');await wait(()=>sent.length===11);assert.match((await chat(128)).handoff.reason,/сотрудника/);
-  assert.equal(aiCalls,0,'сценарии не зависят от ответа модели');
+  await incoming(124,'Здравствуйте');await wait(()=>sentTo(124).length===1);await incoming(124,'сколько стоит?');await wait(()=>sentTo(124).length===2);assert.match(sentTo(124)[1].text,/какая услуга/);assert.equal((await chat(124)).mode,'ai');
+  await incoming(124,'чистка');await wait(()=>sentTo(124).length===3);c=await chat(124);assert.equal(c.mode,'waiting');assert.match(c.handoff.summary,/чистка/);
+  await incoming(125,'сколько стоит чистка?');await new Promise(r=>setTimeout(r,30));assert.equal(sentTo(125).length,0);assert.equal((await chat(125)).mode,'waiting');
+  await incoming(126,'хочу записаться на чистку завтра');await new Promise(r=>setTimeout(r,30));assert.equal(sentTo(126).length,0);assert.equal((await chat(126)).mode,'waiting');
+  await incoming(127,'хочу записаться');await new Promise(r=>setTimeout(r,30));assert.equal(sentTo(127).length,0);await incoming(127,'болит зуб');await wait(()=>sentTo(127).length===1);assert.match((await chat(127)).handoff.reason,/Медицинский/);
+  await incoming(128,'сколько стоит?');await new Promise(r=>setTimeout(r,30));assert.equal(sentTo(128).length,0);await incoming(128,'позовите администратора');await wait(()=>sentTo(128).length===1);assert.match((await chat(128)).handoff.reason,/сотрудника/);
+  assert.equal(aiCalls,2,'только нейтральные приветствия обращались к модели; шаблонный приём не требует ИИ');
 });
 
 test('Новый запрос записи отменяет устаревший ответ генерации',async t=>{

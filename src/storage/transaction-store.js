@@ -40,7 +40,18 @@ function openTransactionStore(config) {
         await client.query('COMMIT');return value;
       } catch(error) {try{await client.query('ROLLBACK');}catch(_){}throw error;} finally {client.release();}
     }
-    return {ready,transact,close:()=>pool.end(),kind:'postgres'};
+    async function inspect(fn) {
+      await ready;const client=await pool.connect();
+      try {
+        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const result=await client.query('SELECT payload FROM clinic_state WHERE id=1');
+        if(result.rowCount!==1)throw Error('invalid_store');
+        const value=fn(validate(result.rows[0].payload,false));
+        if(value&&typeof value.then==='function')throw Error('async_inspection_forbidden');
+        await client.query('COMMIT');return value;
+      }catch(error){try{await client.query('ROLLBACK');}catch(_){}throw error;}finally{client.release();}
+    }
+    return {ready,transact,inspect,close:()=>pool.end(),kind:'postgres'};
   }
   if(config.requireDatabase)throw Error('На Render необходимо настроить DATABASE_URL для сохранения чатов.');
   let state=EMPTY();
@@ -54,6 +65,7 @@ function openTransactionStore(config) {
     });
     lock=work.catch(()=>{});return work;
   }
-  return {ready:Promise.resolve(),transact,close:async()=>{await lock;},kind:'temporary'};
+  async function inspect(fn){await lock;const value=fn(structuredClone(state));if(value&&typeof value.then==='function')throw Error('async_inspection_forbidden');return value;}
+  return {ready:Promise.resolve(),transact,inspect,close:async()=>{await lock;},kind:'temporary'};
 }
 module.exports={openTransactionStore};

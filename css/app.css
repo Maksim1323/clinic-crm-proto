@@ -574,7 +574,8 @@
       font-size: 12px; color: #334155; cursor: pointer;
       white-space: nowrap;
     }
-    .action-bar button:hover { background: #f0fdfa; border-color: #99f6e4; color: #0f766e; }
+    .action-bar button:hover:not(:disabled) { background: #f0fdfa; border-color: #99f6e4; color: #0f766e; }
+    .action-bar button:disabled { opacity: .55; cursor: not-allowed; }
     .action-bar button.primary {
       background: #f0fdfa; border-color: #99f6e4; color: #0f766e; font-weight: 600;
     }

@@ -157,10 +157,10 @@ const STAGES = [
       finally{patientSaving=false;document.getElementById('patient-save-button').disabled=false;}
     }
 
-    async function sendMessage() {
+    async function savePatientNote() {
       if(!requireManual())return;const input=document.getElementById('msg-input'),p=DB.patients[currentPatientId],text=input.value.trim();if(!p||!text)return;
-      const next={...p,history:[{type:'action',icon:'💬',title:'Заметка · сообщение не отправлено',date:nowLabel(),body:escapeHtml(text)},...p.history],preview:'Заметка: '+text.slice(0,40),unread:0};
-      try{await window.crmApi('/api/manual/patients/'+p.id,'PUT',{record:next,expectedVersion:p.version});if(input.value.trim()===text)input.value='';window.crmUiState?.capture();await window.crmRefreshManual();toast('Сохранено как заметка; сообщение не отправлено');}catch(e){if(e.message!=='session_changed')toast(e.message);}
+      const next={...p,history:[{type:'note',icon:'📝',title:'Внутренняя заметка · пациенту не отправлено',date:nowLabel(),body:escapeHtml(text)},...p.history],preview:'Заметка: '+text.slice(0,40),unread:0};
+      try{await window.crmApi('/api/manual/patients/'+p.id,'PUT',{record:next,expectedVersion:p.version});if(input.value.trim()===text)input.value='';window.crmUiState?.capture();await window.crmRefreshManual();toast('Внутренняя заметка сохранена; пациенту ничего не отправлено');}catch(e){if(e.message!=='session_changed')toast(e.message);}
     }
 
     function escapeHtml(s) {
@@ -175,10 +175,7 @@ const STAGES = [
     }
 
     // ===== ACTIONS =====
-    function actionBookMIS() { toast('Запись в МИС недоступна в демо.'); }
-    function actionPlan() { toast('План лечения в демо недоступен; проверьте данные в МИС'); }
-    function actionReminder() { openTaskEditor(); }
-    function demoEscalation() { openTaskEditor(); toast('Создайте задачу для передачи сотруднику'); }
+    function actionCreateTask() { openTaskEditor(); }
 
     function openStageModal() {
       const p = DB.patients[currentPatientId];
@@ -222,7 +219,7 @@ const STAGES = [
                 <span class="ch-name">${title}</span>
                 ${p.unread ? `<span class="unread">${p.unread}</span>` : `<span class="ch-time">${p.timeLabel}</span>`}
               </div>
-              <div class="ch-preview">Демо · ${p.preview}</div>
+              <div class="ch-preview">Карточка · ${p.preview}</div>
             </div>
           </div>`;
         list.appendChild(el);

@@ -1,7 +1,7 @@
 'use strict';
-// Experimental aggregate summary of synthetic CRM state. Coarsening reduces
-// disclosure but is NOT proof of anonymization against repeated queries or
-// auxiliary data. It is not a finance/MIS report and is not enabled in Render.
+// Experimental aggregate summary. Coarsening reduces disclosure but is NOT
+// proof of anonymization against repeated queries or auxiliary data. The
+// manager-facing API uses withheld() until a separate privacy review approves it.
 function band(n){if(!Number.isSafeInteger(n)||n<5)return null;const lower=Math.floor(n/5)*5;return {from:lower,to:lower+4};}
 function overview(state,now){
  if(!Number.isFinite(now))throw Error('invalid_time');
