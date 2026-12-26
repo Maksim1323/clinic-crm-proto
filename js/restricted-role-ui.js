@@ -53,7 +53,7 @@
   const header=node('header','restricted-header');header.append(node('strong','','ClinicCRM'),node('span','',user.name+' · '+(user.role==='manager'?'Управляющий':'Оператор')));header.append(button('Выйти',()=>window.tgLogout()));root.append(header);
   const main=node('div','restricted-content');root.append(main);region(main,'error','restricted-error').setAttribute('role','alert');
   if(user.role==='manager'){
-   const actions=node('div','restricted-actions');actions.append(button('Сотрудники',()=>window.crmOpenStaff()),button('Правила ИИ и передачи',()=>window.crmOpenAiSettings()));main.append(actions,node('h1','','Управление клиникой'));region(main,'metrics','restricted-metrics');
+   const actions=node('div','restricted-actions');actions.append(button('Сотрудники',()=>window.crmOpenStaff()),button('Интеграции',()=>window.crmOpenIntegrations()),button('Правила ИИ и передачи',()=>window.crmOpenAiSettings()));main.append(actions,node('h1','','Управление клиникой'));region(main,'metrics','restricted-metrics');
    financePanel(main);
    main.append(node('h2','','Показатели без источника'),node('p','restricted-note','Автоматические данные кассы и банка, конверсия, загрузка врачей, явки, отмены и качество пока недоступны: источники не подключены.'));
    document.getElementById('crm-audit-toggle').hidden=true;document.getElementById('staff-role').add(new Option('Оператор','operator'));

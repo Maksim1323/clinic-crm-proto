@@ -11,7 +11,8 @@ function allowed(role,method,path){
   if(method==='GET'&&['/api/staff','/api/manage/staff','/api/manage/staff-credentials'].includes(path))return true;
   if(method==='POST'&&['/api/manage/staff','/api/manage/staff-batch'].includes(path))return true;
   if(['POST','DELETE'].includes(method)&&/^\/api\/manage\/staff\/u_[a-f0-9]{32}$/.test(path))return true;
-  if(method==='GET'&&['/api/manage/ai-settings','/api/manage/overview','/api/manage/finance'].includes(path))return true;
+  if(method==='GET'&&['/api/manage/ai-settings','/api/manage/integrations','/api/manage/overview','/api/manage/finance'].includes(path))return true;
+  if(method==='PUT'&&path==='/api/manage/integrations')return true;
   if(method==='PUT'&&path==='/api/manage/finance')return true;
   if(method==='POST'&&path==='/api/manage/ai-settings/preview'||method==='PUT'&&path==='/api/manage/ai-settings')return true;
   return false;

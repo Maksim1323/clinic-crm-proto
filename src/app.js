@@ -33,11 +33,17 @@ const personalCardVisibility=require('./workflow/personal-card-visibility');
 const restrictedRoles=require('./workflow/restricted-role-routes');
 const managementOverview=require('./workflow/management-overview');
 const managementFinance=require('./workflow/management-finance');
+const integrationSettings=require('./workflow/integration-settings');
 const {isDeepStrictEqual}=require('node:util');
 
 function createServer(options={}) {
   const env=options.env||process.env, callFetch=options.fetch||global.fetch;
-  const config=readConfig(env,options.dataFile),{admin,autoEnabled}=config;
+  const config=readConfig(env,options.dataFile),{admin}=config;
+  const environmentConfig={...config};
+  const integrationSecretsKey=integrationSettings.keyFromEnv(env.INTEGRATION_SECRETS_KEY);
+  let activeIntegrationSettings=integrationSettings.fromEnvironment(environmentConfig);
+  let integrationSource='environment',integrationsInitialized=false,autoEnabled=activeIntegrationSettings.ai.autoReplyEnabled;
+  let ai,telegramUser,vk,whatsapp,gmail,mailru;
   const legacyBotConfigurationPresent=!!(env.TELEGRAM_BOT_TOKEN||env.TELEGRAM_WEBHOOK_SECRET);
   if(legacyBotConfigurationPresent&&!options.testOrganizations&&!options.tenantStore)throw Error('legacy_telegram_configuration_removed');
   const testHashOnlyPasswords=options.testHashOnlyPasswords===true;
@@ -81,14 +87,33 @@ function createServer(options={}) {
   const testTelegramWebhookSecret=options.testTelegramWebhook&&typeof options.testTelegramWebhook.secret==='string'?options.testTelegramWebhook.secret:null;
   if(options.testTelegramWebhook&&(typeof testTelegramWebhookSecret!=='string'||!testTelegramWebhookSecret||testTelegramWebhookSecret.length>256||testOrganizations||tenantStore))throw Error('invalid_test_telegram_webhook');
   if(testOrganizations&&autoEnabled&&!testSimulatedAuto)throw Error('experimental_ai_queue_disabled');
-  const aiFetch=config.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
-  const ai=createAI(config,aiFetch===callFetch?external:createExternalClient(aiFetch),aiFetch);
-  const telegramUser=createTelegramUser(config,options.telegramUserDependencies||{});
-  const vk=createVk(config,callFetch),whatsapp=createWhatsApp(config,callFetch),gmail=createGmail(config,callFetch),mailru=createMailru(config,options.mailruDependencies||{});
-  function channelConfigured(channel){
-    if(tenantStore)return false;
+  function makeProviderSet(settings){
+    const runtimeConfig={...environmentConfig,...integrationSettings.toRuntimeConfig(settings)};
+    const aiFetch=runtimeConfig.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
+    return {
+      config:runtimeConfig,
+      ai:createAI(runtimeConfig,aiFetch===callFetch?external:createExternalClient(aiFetch),aiFetch),
+      telegramUser:createTelegramUser(runtimeConfig,options.telegramUserDependencies||{}),
+      vk:createVk(runtimeConfig,callFetch),whatsapp:createWhatsApp(runtimeConfig,callFetch),
+      gmail:createGmail(runtimeConfig,callFetch),mailru:createMailru(runtimeConfig,options.mailruDependencies||{})
+    };
+  }
+  function installProviderSet(settings,set=makeProviderSet(settings)){
+    Object.assign(config,integrationSettings.toRuntimeConfig(settings));
+    autoEnabled=settings.ai.autoReplyEnabled;
+    activeIntegrationSettings=settings;
+    ai=set.ai;telegramUser=set.telegramUser;vk=set.vk;whatsapp=set.whatsapp;gmail=set.gmail;mailru=set.mailru;
+  }
+  installProviderSet(activeIntegrationSettings);
+  let integrationsChanging=false,pollingDone=Promise.resolve();
+  function channelCredentialsConfigured(channel){
     if(testOrganizations)return channel==='telegram'&&testSimulatedAuto;
-    return channel==='telegram'?telegramUser.configured:channel==='vk'?vk.configured:channel==='whatsapp'?whatsapp.configured:channel==='gmail'?gmail.configured:channel==='mailru'?mailru.configured:false;
+    return channel==='telegram'?!!telegramUser?.configured:channel==='vk'?!!vk?.configured:channel==='whatsapp'?!!whatsapp?.configured:channel==='gmail'?!!gmail?.configured:channel==='mailru'?!!mailru?.configured:false;
+  }
+  function channelConfigured(channel){
+    if(tenantStore||!integrationsInitialized)return false;
+    if(testOrganizations)return channel==='telegram'&&testSimulatedAuto;
+    return !!activeIntegrationSettings.channels?.[channel]?.enabled&&channelCredentialsConfigured(channel);
   }
   function channelAvailable(channel,testReady=false){return testOrganizations?channel==='telegram'&&testReady:channelConfigured(channel);}
   const LEASE_MS=180000;
@@ -270,7 +295,7 @@ function createServer(options={}) {
   }
   let telegramStarting=false,telegramStartPromise=Promise.resolve();
   function startTelegramAccount(){
-    if(!telegramUser.configured||tenantStore||testOrganizations||closed)return Promise.resolve({ok:false});
+    if(!channelConfigured('telegram')||tenantStore||testOrganizations||closed||integrationsChanging)return Promise.resolve({ok:false});
     if(telegramStarting)return telegramStartPromise;
     telegramStarting=true;
     telegramStartPromise=(async()=>{
@@ -322,11 +347,31 @@ function createServer(options={}) {
   }
   let pollingChannels=false;
   async function pollChannels(){
-    if(closed||pollingChannels||tenantStore||testOrganizations)return;
-    const pending=[];if(gmail.configured)pending.push(['gmail',pollGmail]);if(mailru.configured)pending.push(['mailru',pollMailru]);if(!pending.length)return;
-    pollingChannels=true;
+    if(closed||pollingChannels||tenantStore||testOrganizations||integrationsChanging||!integrationsInitialized)return;
+    const pending=[];if(channelConfigured('gmail'))pending.push(['gmail',pollGmail]);if(channelConfigured('mailru'))pending.push(['mailru',pollMailru]);if(!pending.length)return;
+    pollingChannels=true;let finish;pollingDone=new Promise(resolve=>{finish=resolve;});
     try{await Promise.all(pending.map(async([channel,poll])=>{try{await poll();}catch(_){try{await recordChannelHealth(channel,{failed:true,issue:'provider_unavailable'});}catch(__){}console.error('Ошибка опроса канала:',channel);}}));}
-    finally{pollingChannels=false;}
+    finally{pollingChannels=false;finish();}
+  }
+  let integrationApplyQueue=Promise.resolve();
+  function applyRuntimeIntegrationSettings(settings,source,{activate=true}={}){
+    const apply=async()=>{
+      if(Number.isSafeInteger(activeIntegrationSettings?.version)&&Number.isSafeInteger(settings?.version)&&settings.version<activeIntegrationSettings.version)return false;
+      integrationsChanging=true;
+      try{
+        await pollingDone.catch(()=>{});await telegramStartPromise.catch(()=>{});
+        const next=makeProviderSet(settings),previousTelegram=telegramUser,previousMailru=mailru;
+        try{await previousTelegram?.close();}catch(_){}
+        try{await previousMailru?.close();}catch(_){}
+        installProviderSet(settings,next);integrationSource=source;integrationsInitialized=true;
+      }finally{integrationsChanging=false;}
+      if(activate&&!closed){
+        if(channelConfigured('telegram'))startTelegramAccount();
+        setImmediate(()=>pollChannels().catch(()=>{}));
+      }
+      return true;
+    };
+    const task=integrationApplyQueue.then(apply,apply);integrationApplyQueue=task.catch(()=>{});return task;
   }
   let processing=false,closed=false;
   function schedule(){if(!closed&&!testOrganizations&&!tenantStore)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди ИИ')));}
@@ -335,9 +380,16 @@ function createServer(options={}) {
     try{while(!closed){const task=await claimJob();if(!task)break;if(task.skip)continue;if(task.notice){await deliver(task);continue;}const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);}}
     finally{processing=false;}
   }
-  const timer=setInterval(schedule,2000);timer.unref();const channelTimer=setInterval(pollChannels,config.channelPollIntervalMs);channelTimer.unref();const telegramTimer=telegramUser.configured?setInterval(()=>{if(telegramUser.needsStart())startTelegramAccount();},config.channelPollIntervalMs):null;telegramTimer?.unref();
-  const telegramBootPromise=store.ready.then(async()=>{schedule();const poll=pollChannels().catch(()=>{}),telegramStart=startTelegramAccount();await Promise.all([poll,telegramStart]);return telegramStart;}).catch(()=>({ok:false}));
-  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8'],'/js/external-schedule-ui.js':['js/external-schedule-ui.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
+  const integrationInitPromise=store.ready.then(async()=>{
+    if(tenantStore||testOrganizations){integrationsInitialized=true;integrationSource='unavailable';return;}
+    const stored=await store.transact(state=>({cipher:state.integrationSettingsCipher||null,restoreDrill:state.integrationsDisabledForRestoreDrill===true}));
+    if(stored.cipher&&!integrationSecretsKey)throw Error('integration_secrets_key_required');
+    const settings=stored.restoreDrill?integrationSettings.blank():stored.cipher?integrationSettings.decrypt(stored.cipher,integrationSecretsKey):integrationSettings.fromEnvironment(environmentConfig);
+    await applyRuntimeIntegrationSettings(settings,stored.restoreDrill?'restore-drill':stored.cipher?'crm':'environment',{activate:false});
+  });
+  const timer=setInterval(schedule,2000);timer.unref();const channelTimer=setInterval(pollChannels,config.channelPollIntervalMs);channelTimer.unref();const telegramTimer=setInterval(()=>{if(channelConfigured('telegram')&&telegramUser?.needsStart())startTelegramAccount();},config.channelPollIntervalMs);telegramTimer.unref();
+  const telegramBootPromise=integrationInitPromise.then(async()=>{schedule();const poll=pollChannels().catch(()=>{}),telegramStart=startTelegramAccount();await Promise.all([poll,telegramStart]);return telegramStart;}).catch(()=>({ok:false}));
+  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/integration-settings-ui.js':['js/integration-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8'],'/js/external-schedule-ui.js':['js/external-schedule-ui.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
   const server=http.createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
     const pathname=new URL(req.url,'http://localhost').pathname;
@@ -363,7 +415,7 @@ function createServer(options={}) {
       }
       if(pathname==='/api/setup-webhook')return fail(res,410,'Установка Bot API webhook больше не поддерживается.');
       if(pathname==='/api/vk/callback'){
-        if(!vk.configured)return fail(res,503,'VK callback не настроен.');if(req.method!=='POST')return fail(res,405,'Метод не поддерживается');
+        if(!channelConfigured('vk'))return fail(res,503,'VK callback не настроен или выключен.');if(req.method!=='POST')return fail(res,405,'Метод не поддерживается');
         const payload=await body(req,256*1024);if(!vk.verifyCallback(payload))return fail(res,403,'Недопустимый callback');
         if(payload.type==='confirmation')return plain(res,200,vk.confirmationCode());
         if(payload.type==='message_new'){
@@ -373,7 +425,7 @@ function createServer(options={}) {
         return json(res,200,{response:'ok'});
       }
       if(pathname==='/api/whatsapp/webhook'){
-        if(!whatsapp.configured)return fail(res,503,'WhatsApp webhook не настроен.');
+        if(!channelConfigured('whatsapp'))return fail(res,503,'WhatsApp webhook не настроен или выключен.');
         if(req.method==='GET'){
           const query=new URL(req.url,'http://localhost').searchParams,challenge=whatsapp.verifyChallenge(query);
           return challenge===null?fail(res,403,'Недопустимая проверка WhatsApp.'):plain(res,200,challenge);
@@ -420,8 +472,35 @@ function createServer(options={}) {
         :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');return authorized(s,u,fn);});
       await tx(()=>null);
       if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>publicSession(identity.publicUser(u))));
+      if(req.method==='GET'&&pathname==='/api/manage/integrations'){
+        const result=await tx((state,user)=>user.role==='manager'?response(200,{current:integrationSettings.publicSettings(activeIntegrationSettings,{encryptionReady:!!integrationSecretsKey,source:integrationSource})}):error(403,'Только управляющий может настраивать интеграции.'));
+        return json(res,result.status,result.data);
+      }
+      if(req.method==='PUT'&&pathname==='/api/manage/integrations'){
+        if(!integrationSecretsKey)return fail(res,503,'Хранилище секретов не включено. Задайте в Render INTEGRATION_SECRETS_KEY из 64 шестнадцатеричных символов и перезапустите сервис.');
+        const d=await body(req);if(!Number.isSafeInteger(d.expectedVersion)||!d.settings||typeof d.settings!=='object'||Array.isArray(d.settings))return fail(res,400,'Проверьте настройки и версию.');
+        const result=await tx((state,user)=>{
+          if(user.role!=='manager')return error(403,'Только управляющий может настраивать интеграции.');
+          const stored=state.integrationSettingsCipher||null,current=stored?integrationSettings.decrypt(stored,integrationSecretsKey):state.integrationsDisabledForRestoreDrill===true?integrationSettings.blank():integrationSettings.fromEnvironment(environmentConfig);
+          if(current.version!==d.expectedVersion)return error(409,'Настройки изменились. Откройте раздел заново.');
+          const merged=integrationSettings.mergeInput(current,d.settings);if(merged.errors.length)return response(400,{error:merged.errors.join(' ')});
+          const next=merged.settings;next.version=current.version+1;next.updatedAt=new Date().toISOString();next.updatedBy=user.name;
+          const changed=integrationSettings.changedCategories(current,next),activatedChannels=integrationSettings.CHANNELS.filter(id=>next.channels[id].enabled&&JSON.stringify(next.channels[id])!==JSON.stringify(current.channels[id]));
+          if(activatedChannels.length&&d.confirmExternalConnections!==true)return error(400,'Перед включением или изменением активного канала подтвердите запуск подключения и чтения входящих сообщений.');
+          const aiChanged=changed.includes('ai');
+          if(next.ai.autoReplyEnabled&&(!current.ai.autoReplyEnabled||aiChanged)&&d.confirmAutoReply!==true)return error(400,'Подтвердите отдельно, что автоответ ИИ может отправлять сообщения в настроенных каналах.');
+          state.integrationSettingsCipher=integrationSettings.encrypt(next,integrationSecretsKey);delete state.integrationsDisabledForRestoreDrill;
+          state.channelHealth||={};for(const channel of changed)if(integrationSettings.CHANNELS.includes(channel))state.channelHealth[channel]={state:'unknown',checkedAt:new Date().toISOString(),issue:'configuration_changed'};
+          identity.audit(state,user,'integration_settings_updated','integrations',changed.join(','));
+          return response(200,{settings:next});
+        });
+        if(result.status!==200)return json(res,result.status,result.data);
+        try{await applyRuntimeIntegrationSettings(result.data.settings,'crm');}
+        catch(_){console.error('Не удалось применить сохранённые настройки интеграций.');return fail(res,500,'Настройки сохранены, но не удалось применить интеграции. Проверьте журнал сервиса.');}
+        return json(res,200,{current:integrationSettings.publicSettings(activeIntegrationSettings,{encryptionReady:true,source:integrationSource})});
+      }
       if(req.method==='GET'&&pathname==='/api/channels'){
-        const result=await tx(state=>({aiAutoReplyEnabled:autoEnabled,items:[['telegram','Telegram'],['vk','VK'],['gmail','Gmail'],['mailru','Mail.ru'],['whatsapp','WhatsApp']].map(([id,label])=>({id,label,configured:channelConfigured(id),...(id==='telegram'?{transport:telegramUser.configured?'user-account':'none'}:{}),health:state.channelHealth?.[id]?.state||'unknown',lastCheckedAt:state.channelHealth?.[id]?.checkedAt||null}))}));return json(res,200,result);
+        const result=await tx(state=>({aiAutoReplyEnabled:autoEnabled,items:[['telegram','Telegram'],['vk','VK'],['gmail','Gmail'],['mailru','Mail.ru'],['whatsapp','WhatsApp']].map(([id,label])=>({id,label,configured:channelCredentialsConfigured(id),enabled:channelConfigured(id),...(id==='telegram'?{transport:telegramUser.configured?'user-account':'none'}:{}),health:state.channelHealth?.[id]?.state||'unknown',lastCheckedAt:state.channelHealth?.[id]?.checkedAt||null}))}));return json(res,200,result);
       }
       if(req.method==='POST'&&pathname==='/api/auth/logout'){await tx((s,u)=>{delete s.staffSessions[identity.hash(token)];identity.audit(s,u,'logout','auth','');});return json(res,200,{ok:true});}
       // Local test registry only; it verifies synthetic bot identities and does
@@ -711,7 +790,7 @@ function createServer(options={}) {
       return fail(res,405,'Метод не поддерживается');
     }catch(e){if(e.httpStatus)return fail(res,e.httpStatus,e.message);if(e.message==='too_large')return fail(res,413,'Слишком большой запрос');if(e.message==='bad_json')return fail(res,400,'Некорректный JSON');console.error('Ошибка запроса:',/^(?:invalid_relational_[a-z_]+|relational_[a-z_]+|legacy_state_roundtrip_mismatch|unsupported_relational_schema)$/.test(e.message)?e.message:(e.code||e.name||'error'));return fail(res,502,'Ошибка сервиса или хранилища. Проверьте настройки и журналы Render.');}
   });
-  server.ready=store.ready.then(async()=>{
+  server.ready=integrationInitPromise.then(async()=>{
     if(config.staffAccessMode!=='restricted')return;
     if(typeof store.inspect!=='function')throw Error('restricted_staff_mode_read_only_preflight_unavailable');
     const report=await store.inspect(state=>restrictedRoles.readiness(state,aiSettings.current(state).config));

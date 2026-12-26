@@ -53,7 +53,7 @@ function openTransactionStore(config) {
     }
     return {ready,transact,inspect,close:()=>pool.end(),kind:'postgres'};
   }
-  if(config.requireDatabase)throw Error('На Render необходимо настроить DATABASE_URL для сохранения чатов.');
+  if(config.requireDatabase)throw Error('database_url_required_on_render');
   let state=EMPTY();
   try {state=validate(JSON.parse(fs.readFileSync(config.file,'utf8')));}catch(e){if(e.code!=='ENOENT')throw Error('Не удалось прочитать хранилище: запуск остановлен.');}
   let lock=Promise.resolve();

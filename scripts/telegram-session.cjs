@@ -21,9 +21,9 @@ async function main(){
   });
   const account=await client.getMe();if(!account||account.bot!==false)throw Error('user_account_required');
   const session=client.session.save();if(typeof session!=='string'||!session.startsWith('1'))throw Error('session_not_saved');
-  console.log('\nГотово. Сохраните значение ниже как секрет TELEGRAM_SESSION в настройках деплоя:');
+  console.log('\nГотово. Скопируйте session string ниже в CRM → «Интеграции», в поле Telegram MTProto:');
   console.log(session);
-  console.log('\nЗатем задайте там же TELEGRAM_API_ID и TELEGRAM_API_HASH. Не добавляйте эти значения в Git и не отправляйте их в чат.');
+  console.log('\nВ той же форме управляющий вводит API ID и API hash. Не добавляйте значения в Git или Render и не отправляйте их в чат.');
   return 0;
  }catch(_){console.error('\nНе удалось создать сессию. Проверьте API ID/hash, код и пароль двухэтапной проверки; секреты не выводились.');return 1;}
  finally{prompts.close();try{await client.destroy();}catch(_){}}
