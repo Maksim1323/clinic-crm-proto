@@ -3,9 +3,9 @@
  const el=id=>document.getElementById(id),root=el('crm-integrations-modal');
  let version=0,request=0,busy=false,clearSecrets=new Set(),saved=null,aiDraft=null;
  const aiProviders={
-  gemini:{secretPath:'ai.geminiApiKey',secretField:'geminiApiKey',configuredField:'geminiApiKeyConfigured',secretLabel:'Gemini API key',modelField:'geminiModel',modelLabel:'Модель Gemini',modelMaxLength:80,modelPlaceholder:'gemini-2.5-flash',requirements:'Для Gemini укажите название модели. API key обязателен для автоответа.'},
-  gigachat:{secretPath:'ai.gigachatAuthKey',secretField:'gigachatAuthKey',configuredField:'gigachatAuthKeyConfigured',secretLabel:'GigaChat Auth key',modelField:'gigachatModel',modelLabel:'Модель GigaChat',modelMaxLength:160,modelPlaceholder:'GigaChat',requirements:'Для GigaChat укажите модель и область доступа. Auth key обязателен для автоответа.'},
-  openai:{secretPath:'ai.openaiApiKey',secretField:'openaiApiKey',configuredField:'openaiApiKeyConfigured',secretLabel:'API key',modelField:'openaiModel',modelLabel:'Модель OpenAI-compatible',modelMaxLength:160,modelPlaceholder:'gpt-4o-mini',requirements:'Для OpenAI-compatible API укажите модель и HTTPS-адрес. API key обязателен для автоответа.'}
+  gemini:{secretField:'geminiApiKey',configuredField:'geminiApiKeyConfigured',secretLabel:'Gemini API key',modelField:'geminiModel',modelLabel:'Модель Gemini',modelMaxLength:80,modelPlaceholder:'gemini-2.5-flash',requirements:'Для Gemini укажите название модели. API key обязателен для автоответа.'},
+  gigachat:{secretField:'gigachatAuthKey',configuredField:'gigachatAuthKeyConfigured',secretLabel:'GigaChat Auth key',modelField:'gigachatModel',modelLabel:'Модель GigaChat',modelMaxLength:160,modelPlaceholder:'GigaChat',requirements:'Для GigaChat укажите модель и область доступа. Auth key обязателен для автоответа.'},
+  openai:{secretField:'openaiApiKey',configuredField:'openaiApiKeyConfigured',secretLabel:'API key',modelField:'openaiModel',modelLabel:'Модель OpenAI-compatible',modelMaxLength:160,modelPlaceholder:'gpt-4o-mini',requirements:'Для OpenAI-compatible API укажите модель и HTTPS-адрес. API key обязателен для автоответа.'}
  };
  const secretInputs={
   'channels.telegram.apiHash':'integration-telegram-hash','channels.telegram.session':'integration-telegram-session',
@@ -24,7 +24,7 @@
  function resetFields(){
   root.querySelectorAll('input,textarea,select').forEach(input=>{if(input.type==='checkbox')input.checked=false;else input.value='';});
   document.querySelectorAll('[data-clear-secret]').forEach(button=>{button.dataset.clearing='false';button.setAttribute('aria-pressed','false');button.textContent='Удалить сохранённое значение';});
-  Object.values(secretHints).forEach(setId=>set(setId,''));set('integration-ai-key-hint','');
+  Object.values(secretHints).forEach(setId=>set(setId,''));set('integration-ai-key-hint','');el('integration-ai-key').placeholder='';
   el('integration-ai-scope-field').hidden=true;el('integration-ai-base-url-field').hidden=true;
   el('integration-ai-key-label').textContent='API key';el('integration-ai-model-label').textContent='Модель ИИ';
   clearSecrets.clear();aiDraft=null;
@@ -53,11 +53,10 @@
  }
  function updateAiSecretState(){
   if(!aiDraft)return;
-  const provider=aiProviders[aiDraft.provider],input=el('integration-ai-key'),button=el('integration-ai-key-clear'),hint=el('integration-ai-key-hint');
-  const configured=!!aiDraft[provider.configuredField],typed=!!aiDraft[provider.secretField],clearing=clearSecrets.has(provider.secretPath);
-  button.dataset.clearSecret=provider.secretPath;button.disabled=!configured;button.dataset.clearing=String(clearing);button.setAttribute('aria-pressed',String(clearing));
-  button.textContent=clearing?'Значение будет удалено':'Удалить сохранённый ключ';
-  hint.textContent=typed?'Новое значение будет сохранено.':clearing?'Сохранённое значение будет удалено при сохранении.':configured?'Сохранено. Введите новое значение для замены или оставьте поле пустым.':'Не задано.';
+  const provider=aiProviders[aiDraft.provider],input=el('integration-ai-key'),hint=el('integration-ai-key-hint');
+  const configured=!!aiDraft[provider.configuredField],typed=!!aiDraft[provider.secretField];
+  input.placeholder=configured&&!typed?'••••••••••••':'';
+  hint.textContent=typed?'Новое значение будет сохранено.':configured?'Ключ сохранён. Оставьте поле пустым, чтобы не менять его.':'Не задано.';
  }
  function renderAiProvider(providerId){
   if(!aiDraft)return;
@@ -100,11 +99,10 @@
  }
  el('integration-ai-provider').addEventListener('change',()=>{captureAiProvider();renderAiProvider(el('integration-ai-provider').value);});
  el('integration-ai-key').addEventListener('input',()=>{
-  if(!aiDraft)return;const provider=aiProviders[aiDraft.provider],value=el('integration-ai-key').value;aiDraft[provider.secretField]=value;if(value)clearSecrets.delete(provider.secretPath);updateAiSecretState();
+  if(!aiDraft)return;const provider=aiProviders[aiDraft.provider];aiDraft[provider.secretField]=el('integration-ai-key').value;updateAiSecretState();
  });
  document.querySelectorAll('[data-clear-secret]').forEach(button=>button.addEventListener('click',()=>{
   if(button.disabled||busy)return;const path=button.dataset.clearSecret,clearing=button.dataset.clearing!=='true';button.dataset.clearing=String(clearing);button.setAttribute('aria-pressed',String(clearing));
-  if(path.startsWith('ai.')&&aiDraft){const provider=aiProviders[aiDraft.provider];if(clearing){clearSecrets.add(path);aiDraft[provider.secretField]='';el('integration-ai-key').value='';}else clearSecrets.delete(path);updateAiSecretState();return;}
   button.textContent=clearing?'Значение будет удалено':'Не удалять значение';if(clearing)clearSecrets.add(path);else clearSecrets.delete(path);
  }));
  window.crmOpenIntegrations=async function(){
