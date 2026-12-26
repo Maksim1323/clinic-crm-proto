@@ -21,9 +21,9 @@ const settings={
  },clearSecrets:[]
 };
 function jsonResponse(data){return {ok:true,status:200,json:async()=>data};}
-async function launch(t,{withKey=true}={}){
+async function launch(t,{withKey=true,envOverrides={}}={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-integration-settings-')),dataFile=path.join(dir,'state.json'),calls=[];
- const env={ADMIN_TOKEN:setup,...(withKey?{INTEGRATION_SECRETS_KEY:key}:{})};
+ const env={ADMIN_TOKEN:setup,...(withKey?{INTEGRATION_SECRETS_KEY:key}:{}),...envOverrides};
  const app=createServer({env,dataFile,fetch:async url=>{calls.push(String(url));throw Error('unexpected network request');}});
  await app.ready;await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));
  t.after(async()=>{await new Promise(resolve=>app.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
@@ -78,14 +78,24 @@ test('restore-drill marker disables legacy environment integrations and auto rep
  const integrations=await fetch(root+'/api/manage/integrations',{headers:{Authorization:'Bearer '+auth.token}}),data=await integrations.json();assert.equal(integrations.status,200);assert.equal(data.current.source,'restore-drill');assert.equal(data.current.ai.geminiApiKeyConfigured,false);assert.equal(calls.length,0);
 });
 
-test('manager integration screen saves a secret through the website and clears it from the form',async t=>{
- const x=await launch(t),resources=new (class extends ResourceLoader{fetch(url,options){return url.startsWith(x.root+'/')?super.fetch(url,options):null;}})(),errors=[],consoleView=new VirtualConsole();consoleView.on('jsdomError',error=>errors.push(error.message));
+test('manager integration screen shows one provider key and preserves other providers on selection change',async t=>{
+ const x=await launch(t,{envOverrides:{AI_PROVIDER:'gemini',AI_AUTO_REPLY:'false',GEMINI_API_KEY:'synthetic-existing-gemini-secret',GEMINI_MODEL:'gemini-2.5-flash',GIGACHAT_AUTH_KEY:'synthetic-existing-giga-secret',GIGACHAT_MODEL:'GigaChat-v3',GIGACHAT_SCOPE:'GIGACHAT_API_B2B',OPENAI_API_KEY:'synthetic-existing-openai-secret',OPENAI_MODEL:'gpt-4o-mini',OPENAI_BASE_URL:'https://api.openai.com/v1'}}),resources=new (class extends ResourceLoader{fetch(url,options){return url.startsWith(x.root+'/')?super.fetch(url,options):null;}})(),errors=[],consoleView=new VirtualConsole();consoleView.on('jsdomError',error=>errors.push(error.message));
  const dom=await JSDOM.fromURL(x.root+'/',{resources,runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:consoleView,beforeParse(window){window.fetch=(url,options)=>fetch(new URL(url,x.root),options);}});t.after(()=>dom.window.close());
  const w=dom.window,d=w.document;await new Promise(resolve=>w.addEventListener('load',resolve));
  d.getElementById('crm-login-username').value='fixture-manager';d.getElementById('crm-login-password').value='Fixture-password-123456';await w.tgLogin();
  assert.notEqual(d.getElementById('crm-integrations-btn').style.display,'none');await w.crmOpenIntegrations();assert.equal(d.getElementById('integration-error').textContent,'');
- d.getElementById('integration-gemini-key').value='synthetic-ui-provider-secret';await w.crmSaveIntegrations();
- assert.equal(d.getElementById('integration-gemini-key').value,'');assert.match(d.getElementById('integration-gemini-key-hint').textContent,/Сохранено/);assert.doesNotMatch(d.getElementById('crm-integrations-modal').textContent,/synthetic-ui-provider-secret/);assert.deepEqual(errors,[]);assert.equal(x.calls.length,0);w.crmCloseIntegrations();assert.equal(d.getElementById('integration-gemini-model').value,'');
+ const keyInput=d.getElementById('integration-ai-key'),modelInput=d.getElementById('integration-ai-model'),provider=d.getElementById('integration-ai-provider'),choose=value=>{provider.value=value;provider.dispatchEvent(new w.Event('change',{bubbles:true}));};
+ assert.equal(d.getElementById('integration-gemini-key'),null);assert.equal(d.getElementById('integration-giga-key'),null);assert.equal(d.getElementById('integration-openai-key'),null);
+ assert.equal(d.getElementById('integration-ai-key-label').textContent,'Gemini API key');assert.equal(keyInput.value,'');assert.match(d.getElementById('integration-ai-key-hint').textContent,/Сохранено/);assert.match(d.getElementById('integration-ai-requirements').textContent,/Для Gemini/);assert.equal(d.getElementById('integration-ai-scope-field').hidden,true);assert.equal(d.getElementById('integration-ai-base-url-field').hidden,true);
+ keyInput.value='synthetic-new-gemini-key';keyInput.dispatchEvent(new w.Event('input',{bubbles:true}));
+ choose('gigachat');assert.equal(d.getElementById('integration-ai-key-label').textContent,'GigaChat Auth key');assert.equal(keyInput.value,'');assert.equal(modelInput.value,'GigaChat-v3');assert.equal(d.getElementById('integration-giga-scope').value,'GIGACHAT_API_B2B');assert.match(d.getElementById('integration-ai-requirements').textContent,/область доступа/);assert.equal(d.getElementById('integration-ai-scope-field').hidden,false);assert.equal(d.getElementById('integration-ai-base-url-field').hidden,true);modelInput.value='GigaChat-custom';keyInput.value='synthetic-new-gigachat-key';keyInput.dispatchEvent(new w.Event('input',{bubbles:true}));
+ choose('openai');assert.equal(d.getElementById('integration-ai-key-label').textContent,'API key');assert.equal(d.getElementById('integration-ai-model-label').textContent,'Модель OpenAI-compatible');assert.match(d.getElementById('integration-ai-requirements').textContent,/HTTPS-адрес/);assert.equal(keyInput.value,'');assert.equal(modelInput.value,'gpt-4o-mini');assert.equal(d.getElementById('integration-ai-scope-field').hidden,true);assert.equal(d.getElementById('integration-ai-base-url-field').hidden,false);assert.equal(d.getElementById('integration-openai-url').value,'https://api.openai.com/v1');
+ choose('gigachat');assert.equal(keyInput.value,'synthetic-new-gigachat-key');assert.equal(modelInput.value,'GigaChat-custom');choose('openai');assert.equal(keyInput.value,'');choose('gemini');assert.equal(keyInput.value,'synthetic-new-gemini-key');assert.equal(modelInput.value,'gemini-2.5-flash');
+ await w.crmSaveIntegrations();assert.match(d.getElementById('integration-key-status').textContent,/Секреты хранятся в зашифрованном виде в CRM/);assert.deepEqual(errors,[]);assert.equal(x.calls.length,0);
+ const current=await w.crmApi('/api/manage/integrations');assert.equal(current.current.ai.geminiApiKeyConfigured,true);assert.equal(current.current.ai.gigachatAuthKeyConfigured,true);assert.equal(current.current.ai.openaiApiKeyConfigured,true);assert.equal(current.current.ai.gigachatModel,'GigaChat-custom');assert.equal(current.current.ai.geminiModel,'gemini-2.5-flash');assert.equal(current.current.ai.openaiModel,'gpt-4o-mini');
+ const persisted=JSON.parse(fs.readFileSync(x.dataFile(),'utf8')),decrypted=integrationSettings.decrypt(persisted.integrationSettingsCipher,integrationSettings.keyFromEnv(key));assert.equal(decrypted.ai.geminiApiKey,'synthetic-new-gemini-key');assert.equal(decrypted.ai.gigachatAuthKey,'synthetic-new-gigachat-key');assert.equal(decrypted.ai.openaiApiKey,'synthetic-existing-openai-secret');assert.doesNotMatch(JSON.stringify(current),/synthetic-(?:new|existing)-(?:gemini|giga|openai)(?:-key|-secret)/);
+ choose('openai');assert.equal(keyInput.value,'');assert.match(d.getElementById('integration-ai-key-hint').textContent,/Сохранено/);choose('gemini');assert.equal(keyInput.value,'');assert.match(d.getElementById('integration-ai-key-hint').textContent,/Сохранено/);
+ assert.doesNotMatch(d.getElementById('crm-integrations-modal').textContent,/synthetic-existing-(?:gemini|giga|openai)-secret/);w.crmCloseIntegrations();assert.equal(modelInput.value,'');
 });
 
 test('integration settings encryption authenticates the payload and preserves blank-field semantics',()=>{

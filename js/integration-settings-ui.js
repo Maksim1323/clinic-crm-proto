@@ -1,9 +1,13 @@
 'use strict';
 (() => {
  const el=id=>document.getElementById(id),root=el('crm-integrations-modal');
- let version=0,request=0,busy=false,clearSecrets=new Set(),saved=null;
+ let version=0,request=0,busy=false,clearSecrets=new Set(),saved=null,aiDraft=null;
+ const aiProviders={
+  gemini:{secretPath:'ai.geminiApiKey',secretField:'geminiApiKey',configuredField:'geminiApiKeyConfigured',secretLabel:'Gemini API key',modelField:'geminiModel',modelLabel:'Модель Gemini',modelMaxLength:80,modelPlaceholder:'gemini-2.5-flash',requirements:'Для Gemini укажите название модели. API key обязателен для автоответа.'},
+  gigachat:{secretPath:'ai.gigachatAuthKey',secretField:'gigachatAuthKey',configuredField:'gigachatAuthKeyConfigured',secretLabel:'GigaChat Auth key',modelField:'gigachatModel',modelLabel:'Модель GigaChat',modelMaxLength:160,modelPlaceholder:'GigaChat',requirements:'Для GigaChat укажите модель и область доступа. Auth key обязателен для автоответа.'},
+  openai:{secretPath:'ai.openaiApiKey',secretField:'openaiApiKey',configuredField:'openaiApiKeyConfigured',secretLabel:'API key',modelField:'openaiModel',modelLabel:'Модель OpenAI-compatible',modelMaxLength:160,modelPlaceholder:'gpt-4o-mini',requirements:'Для OpenAI-compatible API укажите модель и HTTPS-адрес. API key обязателен для автоответа.'}
+ };
  const secretInputs={
-  'ai.geminiApiKey':'integration-gemini-key','ai.gigachatAuthKey':'integration-giga-key','ai.openaiApiKey':'integration-openai-key',
   'channels.telegram.apiHash':'integration-telegram-hash','channels.telegram.session':'integration-telegram-session',
   'channels.vk.accessToken':'integration-vk-token','channels.vk.callbackSecret':'integration-vk-callback','channels.vk.confirmationToken':'integration-vk-confirm',
   'channels.whatsapp.accessToken':'integration-whatsapp-token','channels.whatsapp.verifyToken':'integration-whatsapp-verify','channels.whatsapp.appSecret':'integration-whatsapp-secret',
@@ -11,7 +15,6 @@
   'channels.mailru.appPassword':'integration-mailru-password'
  };
  const secretHints={
-  'ai.geminiApiKey':'integration-gemini-key-hint','ai.gigachatAuthKey':'integration-giga-key-hint','ai.openaiApiKey':'integration-openai-key-hint',
   'channels.telegram.apiHash':'integration-telegram-hash-hint','channels.telegram.session':'integration-telegram-session-hint',
   'channels.vk.accessToken':'integration-vk-token-hint','channels.vk.callbackSecret':'integration-vk-callback-hint','channels.vk.confirmationToken':'integration-vk-confirm-hint',
   'channels.whatsapp.accessToken':'integration-whatsapp-token-hint','channels.whatsapp.verifyToken':'integration-whatsapp-verify-hint','channels.whatsapp.appSecret':'integration-whatsapp-secret-hint',
@@ -21,37 +24,72 @@
  function resetFields(){
   root.querySelectorAll('input,textarea,select').forEach(input=>{if(input.type==='checkbox')input.checked=false;else input.value='';});
   document.querySelectorAll('[data-clear-secret]').forEach(button=>{button.dataset.clearing='false';button.setAttribute('aria-pressed','false');button.textContent='Удалить сохранённое значение';});
-  Object.values(secretHints).forEach(setId=>set(setId,''));clearSecrets.clear();el('integration-confirm-connections').checked=false;el('integration-confirm-ai').checked=false;
+  Object.values(secretHints).forEach(setId=>set(setId,''));set('integration-ai-key-hint','');
+  el('integration-ai-scope-field').hidden=true;el('integration-ai-base-url-field').hidden=true;
+  el('integration-ai-key-label').textContent='API key';el('integration-ai-model-label').textContent='Модель ИИ';
+  clearSecrets.clear();aiDraft=null;el('integration-confirm-connections').checked=false;el('integration-confirm-ai').checked=false;
  }
  function secretState(data){
   for(const [path,id] of Object.entries(secretInputs)){
-   const parts=path.split('.'),has=parts[0]==='ai'?!!data.ai[parts[1]+'Configured']:!!data.channels[parts[1]]?.hasSecrets?.[parts[2]];
+   const parts=path.split('.'),has=!!data.channels[parts[1]]?.hasSecrets?.[parts[2]];
    const input=el(id);input.value='';
    const hint=el(secretHints[path]);if(hint)hint.textContent=has?'Сохранено. Введите новое значение для замены или оставьте поле пустым.':'Не задано.';
    const clear=document.querySelector(`[data-clear-secret="${path}"]`);if(clear){clear.disabled=!has;clear.dataset.clearing='false';clear.setAttribute('aria-pressed','false');clear.textContent='Удалить сохранённое значение';}
   }
  }
+ function makeAiDraft(ai){
+  return {provider:ai.provider,autoReplyEnabled:!!ai.autoReplyEnabled,
+   geminiApiKey:'',geminiApiKeyConfigured:!!ai.geminiApiKeyConfigured,geminiModel:ai.geminiModel||'gemini-2.5-flash',
+   gigachatAuthKey:'',gigachatAuthKeyConfigured:!!ai.gigachatAuthKeyConfigured,gigachatModel:ai.gigachatModel||'GigaChat',gigachatScope:ai.gigachatScope||'GIGACHAT_API_PERS',
+   openaiApiKey:'',openaiApiKeyConfigured:!!ai.openaiApiKeyConfigured,openaiModel:ai.openaiModel||'',openaiBaseUrl:ai.openaiBaseUrl||'https://api.openai.com/v1'};
+ }
+ function captureAiProvider(){
+  if(!aiDraft)return;
+  const provider=aiProviders[aiDraft.provider];if(!provider)return;
+  aiDraft[provider.secretField]=el('integration-ai-key').value;
+  aiDraft[provider.modelField]=el('integration-ai-model').value;
+  aiDraft.autoReplyEnabled=el('integration-ai-auto').checked;
+  if(aiDraft.provider==='gigachat')aiDraft.gigachatScope=el('integration-giga-scope').value;
+  if(aiDraft.provider==='openai')aiDraft.openaiBaseUrl=el('integration-openai-url').value;
+ }
+ function updateAiSecretState(){
+  if(!aiDraft)return;
+  const provider=aiProviders[aiDraft.provider],input=el('integration-ai-key'),button=el('integration-ai-key-clear'),hint=el('integration-ai-key-hint');
+  const configured=!!aiDraft[provider.configuredField],typed=!!aiDraft[provider.secretField],clearing=clearSecrets.has(provider.secretPath);
+  button.dataset.clearSecret=provider.secretPath;button.disabled=!configured;button.dataset.clearing=String(clearing);button.setAttribute('aria-pressed',String(clearing));
+  button.textContent=clearing?'Значение будет удалено':'Удалить сохранённый ключ';
+  hint.textContent=typed?'Новое значение будет сохранено.':clearing?'Сохранённое значение будет удалено при сохранении.':configured?'Сохранено. Введите новое значение для замены или оставьте поле пустым.':'Не задано.';
+ }
+ function renderAiProvider(providerId){
+  if(!aiDraft)return;
+  const id=aiProviders[providerId]?providerId:'gemini',provider=aiProviders[id];aiDraft.provider=id;el('integration-ai-provider').value=id;
+  el('integration-ai-key-label').textContent=provider.secretLabel;el('integration-ai-model-label').textContent=provider.modelLabel;
+  const key=el('integration-ai-key'),model=el('integration-ai-model');key.value=aiDraft[provider.secretField]||'';model.value=aiDraft[provider.modelField]||'';model.maxLength=provider.modelMaxLength;model.placeholder=provider.modelPlaceholder;
+  el('integration-ai-scope-field').hidden=id!=='gigachat';el('integration-giga-scope').value=aiDraft.gigachatScope;
+  el('integration-ai-base-url-field').hidden=id!=='openai';el('integration-openai-url').value=aiDraft.openaiBaseUrl;
+  set('integration-ai-requirements',provider.requirements);updateAiSecretState();
+ }
  function fill(data){
-  saved=data;version=data.version;
-  el('integration-ai-provider').value=data.ai.provider;el('integration-ai-auto').checked=data.ai.autoReplyEnabled;
-  el('integration-gemini-model').value=data.ai.geminiModel;el('integration-giga-model').value=data.ai.gigachatModel;el('integration-giga-scope').value=data.ai.gigachatScope;el('integration-openai-model').value=data.ai.openaiModel;el('integration-openai-url').value=data.ai.openaiBaseUrl;
+  saved=data;version=data.version;clearSecrets.clear();
+  aiDraft=makeAiDraft(data.ai);el('integration-ai-provider').value=aiDraft.provider;el('integration-ai-auto').checked=aiDraft.autoReplyEnabled;renderAiProvider(aiDraft.provider);
   const c=data.channels;
   el('integration-telegram-enabled').checked=c.telegram.enabled;el('integration-telegram-id').value=c.telegram.apiId;
   el('integration-vk-enabled').checked=c.vk.enabled;el('integration-vk-group').value=c.vk.groupId;el('integration-vk-version').value=c.vk.apiVersion;
   el('integration-whatsapp-enabled').checked=c.whatsapp.enabled;el('integration-whatsapp-phone').value=c.whatsapp.phoneNumberId;el('integration-whatsapp-version').value=c.whatsapp.apiVersion;
   el('integration-gmail-enabled').checked=c.gmail.enabled;el('integration-gmail-address').value=c.gmail.address;el('integration-gmail-client').value=c.gmail.clientId;
   el('integration-mailru-enabled').checked=c.mailru.enabled;el('integration-mailru-address').value=c.mailru.address;
-  secretState(data);clearSecrets.clear();
+  secretState(data);
   el('integration-save').disabled=busy||!data.encryptionReady;
   if(!data.encryptionReady){set('integration-key-status','Для защищённого сохранения владелец сервиса должен один раз задать в Render INTEGRATION_SECRETS_KEY из 64 шестнадцатеричных символов и перезапустить Web Service. DATABASE_URL — отдельная инфраструктурная настройка PostgreSQL.');}
   else set('integration-key-status',data.source==='crm'?'Секреты хранятся в зашифрованном виде в CRM. Секретные поля скрыты.':data.source==='restore-drill'?'Интеграции отключены для изолированной тренировки восстановления. Сохраните проверенные настройки в CRM, чтобы включить их.':'Сейчас используются настройки окружения. После первого сохранения настройки будут храниться в CRM в зашифрованном виде.');
   set('integration-result','Версия настроек: '+version+'.');set('integration-error','');
  }
  function inputSettings(){
-  const ai={provider:el('integration-ai-provider').value,autoReplyEnabled:el('integration-ai-auto').checked,
-   geminiApiKey:el('integration-gemini-key').value,geminiModel:el('integration-gemini-model').value,
-   gigachatAuthKey:el('integration-giga-key').value,gigachatModel:el('integration-giga-model').value,gigachatScope:el('integration-giga-scope').value,
-   openaiApiKey:el('integration-openai-key').value,openaiModel:el('integration-openai-model').value,openaiBaseUrl:el('integration-openai-url').value};
+  captureAiProvider();
+  const ai={provider:aiDraft.provider,autoReplyEnabled:el('integration-ai-auto').checked,
+   geminiApiKey:aiDraft.geminiApiKey,geminiModel:aiDraft.geminiModel,
+   gigachatAuthKey:aiDraft.gigachatAuthKey,gigachatModel:aiDraft.gigachatModel,gigachatScope:aiDraft.gigachatScope,
+   openaiApiKey:aiDraft.openaiApiKey,openaiModel:aiDraft.openaiModel,openaiBaseUrl:aiDraft.openaiBaseUrl};
   const channels={
    telegram:{enabled:el('integration-telegram-enabled').checked,apiId:el('integration-telegram-id').value,apiHash:el('integration-telegram-hash').value,session:el('integration-telegram-session').value},
    vk:{enabled:el('integration-vk-enabled').checked,groupId:el('integration-vk-group').value,accessToken:el('integration-vk-token').value,callbackSecret:el('integration-vk-callback').value,confirmationToken:el('integration-vk-confirm').value,apiVersion:el('integration-vk-version').value},
@@ -61,8 +99,14 @@
   };
   return {ai,channels,clearSecrets:[...clearSecrets]};
  }
+ el('integration-ai-provider').addEventListener('change',()=>{captureAiProvider();renderAiProvider(el('integration-ai-provider').value);});
+ el('integration-ai-key').addEventListener('input',()=>{
+  if(!aiDraft)return;const provider=aiProviders[aiDraft.provider],value=el('integration-ai-key').value;aiDraft[provider.secretField]=value;if(value)clearSecrets.delete(provider.secretPath);updateAiSecretState();
+ });
  document.querySelectorAll('[data-clear-secret]').forEach(button=>button.addEventListener('click',()=>{
-  if(button.disabled||busy)return;const path=button.dataset.clearSecret,clearing=button.dataset.clearing!=='true';button.dataset.clearing=String(clearing);button.setAttribute('aria-pressed',String(clearing));button.textContent=clearing?'Значение будет удалено':'Не удалять значение';if(clearing)clearSecrets.add(path);else clearSecrets.delete(path);
+  if(button.disabled||busy)return;const path=button.dataset.clearSecret,clearing=button.dataset.clearing!=='true';button.dataset.clearing=String(clearing);button.setAttribute('aria-pressed',String(clearing));
+  if(path.startsWith('ai.')&&aiDraft){const provider=aiProviders[aiDraft.provider];if(clearing){clearSecrets.add(path);aiDraft[provider.secretField]='';el('integration-ai-key').value='';}else clearSecrets.delete(path);updateAiSecretState();return;}
+  button.textContent=clearing?'Значение будет удалено':'Не удалять значение';if(clearing)clearSecrets.add(path);else clearSecrets.delete(path);
  }));
  window.crmOpenIntegrations=async function(){
   if(window.crmUser?.role!=='manager'){return;}
