@@ -3,7 +3,7 @@ const sessionFixture=require('./session-fixture.cjs');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('../src/app');
+const {createServer}=require('./test-server.cjs');
 
 async function harness(t,mockOverride) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-waiting-'));

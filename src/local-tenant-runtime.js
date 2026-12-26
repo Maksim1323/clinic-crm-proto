@@ -12,7 +12,7 @@ const {createServer}=require('./app');
 const TEST_TOKEN=/^(900\d{3}):test_[a-z0-9]{30}$/;
 const KEY=Buffer.alloc(32,0x73); // deliberately non-secret: synthetic data only
 function createLocalTenantRuntime({databaseUrl,env=process.env,intervalMs=100}={}){
- if(env.RENDER||env.CRM_LOCAL_SYNTHETIC_ONLY!=='yes'||env.TELEGRAM_BOT_TOKEN||env.TELEGRAM_WEBHOOK_SECRET||env.GEMINI_API_KEY||env.GIGACHAT_AUTH_KEY||env.OPENAI_API_KEY)throw Error('synthetic_runtime_only');
+ if(env.RENDER||env.CRM_LOCAL_SYNTHETIC_ONLY!=='yes'||env.TELEGRAM_BOT_TOKEN||env.TELEGRAM_WEBHOOK_SECRET||env.TELEGRAM_API_ID||env.TELEGRAM_API_HASH||env.TELEGRAM_SESSION||env.GEMINI_API_KEY||env.GIGACHAT_AUTH_KEY||env.OPENAI_API_KEY)throw Error('synthetic_runtime_only');
  const store=openExperimentalStore(databaseUrl);
  let bots,app,scheduler,listening=false,stopped=false,starting=false,messageId=10000;
  const fakeFetch=async url=>{

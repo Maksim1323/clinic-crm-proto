@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{createServer}=require('./test-server.cjs');
 const key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters';
 test('Расширенная карточка Telegram: права, версия, назначение и совместимость старого редактора',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-telegram-fields-')),file=path.join(dir,'data.json');let app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook,AI_AUTO_REPLY:'false'},dataFile:file});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const root='http://127.0.0.1:'+app.address().port;async function req(url,method='GET',data,token){const r=await fetch(root+url,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return [r.status,await r.json()];}

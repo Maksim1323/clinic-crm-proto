@@ -1,7 +1,7 @@
 const sessionFixture=require('./session-fixture.cjs');
 'use strict';
 const {test}=require('node:test');const assert=require('node:assert/strict');const {Pool}=require('pg');
-const {createServer}=require('../src/app');
+const {createServer}=require('./test-server.cjs');
 const url=process.env.TEST_DATABASE_URL;
 test('PostgreSQL: сохранение после перезапуска и синхронность двух экземпляров', {skip:!url}, async t=>{
   const setup=new Pool({connectionString:url});await setup.query('DROP TABLE IF EXISTS clinic_state');await setup.end();

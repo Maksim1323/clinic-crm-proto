@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');const identity=require('../src/workflow/identity'),{createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');const identity=require('../src/workflow/identity'),{createServer}=require('./test-server.cjs');
 test('restricted staff and session DTOs cannot disclose legacy per-patient display overrides, even from receipts',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-dto-audit-')),file=path.join(dir,'state.json'),state={updates:[],conversations:{},sends:{},jobs:[]},secret=await identity.passwordHash('synthetic-password');const boss=identity.bootstrap(state,{name:'Manager',login:'boss'},secret).user,worker=identity.create(state,{name:'Worker',login:'worker',role:'curator',secret},state.staffUsers[boss.id]).user;
  for(const id of [boss.id,worker.id]){state.staffUsers[id].cardDisplay={defaults:{name:true},overrides:{PRIVATE_PATIENT_REFERENCE:{phone:true}}};state.staffUsers[id].preferences={note:'PRIVATE_PREFERENCE'};}

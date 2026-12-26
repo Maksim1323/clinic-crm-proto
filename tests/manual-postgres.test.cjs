@@ -1,6 +1,6 @@
 const sessionFixture=require('./session-fixture.cjs');
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg');const {createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg');const {createServer}=require('./test-server.cjs');
 const url=process.env.TEST_MANUAL_DATABASE_URL;
 const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890',headers={Authorization:'Bearer '+token,'content-type':'application/json'};
 const patient={name:'Тестовый пациент',phone:'000',age:'',gender:'',channelIcon:'✈️',channelLabel:'Telegram',timeLabel:'',admin:'Сотрудник',doctor:'',preview:'',createdAt:'',plan:'',note:'',emoji:'👤',stageNum:1,stageTotal:5,bonuses:0,nps:null,noSpam:false,statusInClinic:false,visibility:{phone:false},history:[{type:'note',title:'Заметка',icon:'',date:'',body:'проверка'}]};

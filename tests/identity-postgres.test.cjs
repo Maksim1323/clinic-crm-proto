@@ -1,4 +1,4 @@
-'use strict';const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{createServer}=require('../src/app');const url=process.env.TEST_ROLES_DATABASE_URL;
+'use strict';const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{createServer}=require('./test-server.cjs');const url=process.env.TEST_ROLES_DATABASE_URL;
 test('PostgreSQL: начальная настройка, права и отзыв сессии между экземплярами',{skip:!url},async t=>{
  const pool=new Pool({connectionString:url});await pool.query('DROP TABLE IF EXISTS clinic_state');await pool.end();const key='setup-token-at-least-24-characters',env={DATABASE_URL:url,ADMIN_TOKEN:key,STAFF_PASSWORD_VAULT_KEY:'ac'.repeat(32),TELEGRAM_WEBHOOK_SECRET:'webhook-secret-at-least-24-characters'};
  let a=createServer({env}),b=createServer({env});await Promise.all([a.ready,b.ready]);await Promise.all([new Promise(r=>a.listen(0,'127.0.0.1',r)),new Promise(r=>b.listen(0,'127.0.0.1',r))]);t.after(()=>{a.close();b.close()});

@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('./test-server.cjs');
 test('hash-only staff export uses only passwords held in this page, then requires reset',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-hash-ui-')),setup='setup-token-at-least-24-characters',app=createServer({env:{ADMIN_TOKEN:setup},dataFile:path.join(dir,'state.json'),testHashOnlyPasswords:true});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const root='http://127.0.0.1:'+app.address().port;
  class Local extends ResourceLoader{fetch(url,o){return url.startsWith(root+'/')?super.fetch(url,o):null;}}

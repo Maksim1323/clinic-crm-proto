@@ -2,7 +2,7 @@
 // No listening server or database: requests are dispatched to the handler and
 // state is synthetic. This does not demonstrate multi-clinic isolation.
 const {test}=require('node:test'),assert=require('node:assert/strict'),{Readable}=require('node:stream'),fs=require('node:fs'),path=require('node:path'),{JSDOM}=require('jsdom');
-const identity=require('../src/workflow/identity'),clinic=require('../src/workflow/clinic-login'),{createServer}=require('../src/app');
+const identity=require('../src/workflow/identity'),clinic=require('../src/workflow/clinic-login'),{createServer}=require('./test-server.cjs');
 test('legacy clinic name is checked when provided and supports old API clients',()=>{
  assert.equal(clinic.clinicName({}),'Клиника');assert(clinic.matchesLegacy('  КЛИНИКА  ','Клиника'));assert(!clinic.matchesLegacy('Другая','Клиника'));assert(!clinic.matchesLegacy('', 'Клиника'));assert(!clinic.matchesLegacy(null,'Клиника'));assert(clinic.matchesLegacy(undefined,'Клиника'));assert.throws(()=>clinic.clinicName({CRM_CLINIC_NAME:'\n'}),/invalid_clinic_name/);
 });

@@ -2,7 +2,7 @@ const sessionFixture=require('./session-fixture.cjs');
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('../src/app');
+const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('./test-server.cjs');
 
 test('Карточка показывает источник, не затирает новую версию при одновременном редактировании',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-ui-')),token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890',sent=[];

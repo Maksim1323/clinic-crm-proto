@@ -3,11 +3,11 @@ const sessionFixture=require('./session-fixture.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
-const {createServer}=require('../src/app');
+const {createServer}=require('./test-server.cjs');
 test('Telegram, Gemini и ручное подтверждение: серверный сценарий',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-test-')), dataFile=path.join(dir,'data.json');
   const admin='test-admin-token-with-more-than-24-chars', secret='test_webhook_secret_1234567890', calls=[];
-  const env={ADMIN_TOKEN:admin,TELEGRAM_BOT_TOKEN:'test-telegram-token',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'test-gemini-key',PUBLIC_BASE_URL:'https://example.onrender.com'};
+  const env={ADMIN_TOKEN:admin,TELEGRAM_BOT_TOKEN:'test-telegram-token',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'test-gemini-key'};
   const mockFetch=async (url,opt)=>{calls.push({url,body:JSON.parse(opt.body)});if(url.includes('generateContent'))return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:'Тестовый черновик'}]}}]})};if(url.includes('sendMessage'))return {ok:true,json:async()=>({ok:true,result:{message_id:100}})};return {ok:true,json:async()=>({ok:true})};};
   const server=createServer({env,fetch:mockFetch,dataFile});await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
   t.after(()=>{server.close();fs.rmSync(dir,{recursive:true,force:true});});
@@ -17,7 +17,7 @@ test('Telegram, Gemini и ручное подтверждение: сервер�
   assert.equal((await req('/api/telegram/conversations')).status,401);
   assert.equal((await req('/api/telegram/test-bot',{method:'POST',headers:jsonHeaders,body:JSON.stringify({botToken:'123456:'+'a'.repeat(35)})})).status,404,'тестовое подключение бота недоступно в обычном режиме');
   assert.equal((await req('/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,403);
-  let x=await req('/api/setup-webhook',{method:'POST',headers:jsonHeaders,body:'{}'});assert.equal(x.status,200);assert.equal(calls[0].body.secret_token,secret);
+  let x=await req('/api/setup-webhook',{method:'POST',headers:jsonHeaders,body:'{}'});assert.equal(x.status,410);assert.equal(calls.length,0,'legacy Bot API is never called');
   const u={update_id:10,message:{message_id:20,chat:{id:123,type:'private'},from:{first_name:'Тест'},text:'Добрый день'}};
   const incoming=()=>req('/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify(u)});
   assert.equal((await incoming()).status,200);await incoming();

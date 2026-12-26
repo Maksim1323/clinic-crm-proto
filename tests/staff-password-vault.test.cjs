@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('../src/app');
+const {createServer}=require('./test-server.cjs');
 test('В Excel сохраняются пароли прежних и новых сотрудников после добавления и перезапуска',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-vault-test-')),file=path.join(dir,'state.json'),admin='setup-token-at-least-24-characters',key='1a'.repeat(32);let app;
  async function start(vaultKey){app=createServer({env:{ADMIN_TOKEN:admin,...(vaultKey?{STAFF_PASSWORD_VAULT_KEY:vaultKey}:{})},dataFile:file});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));}

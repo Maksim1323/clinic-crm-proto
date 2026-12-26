@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {JSDOM, ResourceLoader, VirtualConsole} = require('jsdom');
-const {createServer} = require('../src/app');
+const {createServer} = require('./test-server.cjs');
 
 test('Кнопки Telegram работают без системных диалогов и randomUUID', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-telegram-ui-'));

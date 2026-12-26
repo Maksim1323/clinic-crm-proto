@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),os=require('os'),path=require('path');const {createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),os=require('os'),path=require('path');const {createServer}=require('./test-server.cjs');
 test('Персональный вход, ограничения полей, назначение и журнал',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-rbac-')),setup='setup-token-at-least-24-characters';const app=createServer({env:{ADMIN_TOKEN:setup,TELEGRAM_WEBHOOK_SECRET:'webhook-secret-at-least-24-characters'},dataFile:path.join(dir,'state.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const base='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const r=await fetch(base+url,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return [r.status,await r.json()];}

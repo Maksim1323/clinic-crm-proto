@@ -2,13 +2,14 @@
   "name": "clinic-crm-proto",
   "version": "0.3.0",
   "private": true,
-  "description": "Демонстрационный CRM: Telegram и Gemini с эскалацией сотруднику",
+  "description": "Прототип CRM с многоканальным inbox и ответами сотрудников",
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test tests/*.test.cjs",
     "test:api": "node --test tests/server.test.cjs",
     "check:storage": "node scripts/check-storage.js",
-    "test:ui": "node --test tests/journey.test.cjs"
+    "test:ui": "node --test tests/journey.test.cjs",
+    "telegram:session": "node scripts/telegram-session.cjs"
   },
   "engines": {
     "node": ">=20"
@@ -17,7 +18,11 @@
     "jsdom": "26.1.0"
   },
   "dependencies": {
+    "imapflow": "2.12.2",
+    "mailparser": "3.15.13",
+    "nodemailer": "10.6.5",
     "pg": "^8.23.1",
+    "teleproto": "1.237.1",
     "undici": "^6.29.1"
   }
 }

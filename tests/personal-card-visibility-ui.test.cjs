@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('./test-server.cjs');
 test('Личные галочки из карточки применяются ко всем карточкам и не меняют настройки другого сотрудника',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-personal-visibility-')),key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters';let app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'db.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});const root='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const r=await fetch(root+url,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return [r.status,await r.json()];}

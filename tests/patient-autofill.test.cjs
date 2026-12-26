@@ -3,7 +3,7 @@ const sessionFixture=require('./session-fixture.cjs');
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('../src/workflow/patient-autofill');
-const {createServer}=require('../src/app');
+const {createServer}=require('./test-server.cjs');
 
 test('Только явно сообщённые имя и номер; без угадывания и данных других людей',()=>{
   assert.deepEqual(extractPatientInfo('Привет, меня зовут максим, мой телефон: +7 999 123-45-67'),{name:'максим',phone:'+7 999 123-45-67'});

@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('../src/app');
+const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('./test-server.cjs');
 test('Сессия восстанавливается после обновления; выход, отзыв, сбой сети и журнал',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-reload-')),key='setup-token-at-least-24-characters',app=createServer({env:{ADMIN_TOKEN:key},dataFile:path.join(dir,'state.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});const root='http://127.0.0.1:'+app.address().port;
  class Local extends ResourceLoader{fetch(url,opts){return url.startsWith(root+'/')?super.fetch(url,opts):null;}}const vc=new VirtualConsole(),errors=[];vc.on('jsdomError',e=>errors.push(e.message));const created=[];

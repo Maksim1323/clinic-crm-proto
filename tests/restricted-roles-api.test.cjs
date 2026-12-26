@@ -1,7 +1,7 @@
 'use strict';
 // Synthetic throwaway JSON state and fake outbound fetch only. Ordinary startup
 // does not enable this incomplete boundary; no real database is accessed.
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const identity=require('../src/workflow/identity'),{createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const identity=require('../src/workflow/identity'),{createServer}=require('./test-server.cjs');
 test('restrictive role API rejects database, Render and unmocked network',()=>{
  for(const args of [{env:{DATABASE_URL:'postgresql://example.invalid/not-used'},dataFile:'/tmp/unused',fetch:async()=>{}},{env:{RENDER:'true'},dataFile:'/tmp/unused',fetch:async()=>{}},{env:{},dataFile:'/tmp/unused'},{env:{},fetch:async()=>{}}])assert.throws(()=>createServer({...args,testRestrictedRoles:true}),/restricted_roles_test_requires_disposable_file_and_fake_fetch/);
 });

@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const identity=require('../src/workflow/identity'),{createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const identity=require('../src/workflow/identity'),{createServer}=require('./test-server.cjs');
 test('a role change revokes an in-flight manager operation before it mutates state',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-role-race-')),file=path.join(dir,'state.json'),state={updates:[],conversations:{},sends:{},jobs:[]},secret=await identity.passwordHash('manager-pass');const first=identity.bootstrap(state,{login:'first',name:'Первый'},secret).user,second=identity.create(state,{login:'second',name:'Второй',role:'manager',secret},state.staffUsers[first.id]).user;fs.writeFileSync(file,JSON.stringify(state));
  const app=createServer({env:{},dataFile:file,testRestrictedRoles:true,testHashOnlyPasswords:true,fetch:async()=>{throw Error('no network');}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+app.address().port;t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});

@@ -1,10 +1,10 @@
 'use strict';
 // Records a staff follow-up, never a booking action. The scheduling system is
 // not connected, so dates, appointment state and availability are not inferred.
-const crypto=require('node:crypto'),manual=require('./manual-records');
+const crypto=require('node:crypto'),manual=require('./manual-records'),conversationRef=require('./conversation-ref');
 const SOURCE='Запрос изменения записи';
 function ensureBookingChangeTask(state,chat){
- const patientId='tg_'+chat.id;
+ const patientId=conversationRef.reference(chat);if(!patientId)throw Error('invalid_booking_follow_up');
  const existing=Object.values(state.manualTasks||{}).find(t=>t.patientId===patientId&&t.source===SOURCE&&!t.done);
  if(existing)return existing.id;
  const id='t_'+crypto.randomUUID().replaceAll('-','');

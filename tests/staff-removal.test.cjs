@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('../src/app');
+const {createServer}=require('./test-server.cjs');
 test('Удаление сотрудника передаёт задачи по роли, сохраняет записи и журнал и отзывает доступ',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'staff-remove-')),key='setup-token-at-least-24-characters',app=createServer({env:{ADMIN_TOKEN:key},dataFile:path.join(dir,'state.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const base='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const r=await fetch(base+url,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return [r.status,await r.json()];}

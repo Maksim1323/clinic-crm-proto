@@ -4,10 +4,11 @@
 const crypto=require('node:crypto');
 const identity=require('./identity');
 const patientSearch=require('./patient-search');
+const conversationRef=require('./conversation-ref');
 const FIELDS=['name','phone','age','gender','channelIcon','channelLabel','timeLabel','admin','doctor','preview','createdAt','plan','note'];
 const visibilityFields=['name','phone','age','gender','channel','admin','doctor','stage','bonuses','nps','nospam','inclinic','plan','note'];
 const safeId=/^(?:p|t)_[a-f0-9]{32}$/;
-const refId=/^(?:p_[a-f0-9]{32}|tg_-?\d{1,20})$/;
+const refId=conversationRef.REF_ID;
 const ok=data=>({status:200,data}),bad=(status,error)=>({status,data:{error}});
 function ensure(s){s.manualPatients||={};s.manualTasks||={};s.manualEmployees||={};return s;}
 function employeeFor(s,name){const value=String(name||'').trim();if(!value||value==='—')return '';const key=value.normalize('NFKC').toLocaleLowerCase('ru-RU');const existing=Object.values(s.manualEmployees).find(e=>e.name.normalize('NFKC').toLocaleLowerCase('ru-RU')===key);if(existing)return existing.id;const id='e_'+crypto.randomUUID().replaceAll('-','');s.manualEmployees[id]={id,name:value};return id;}
@@ -30,13 +31,13 @@ function taskInput(raw,s){
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
   const title=typeof raw.title==='string'?raw.title.trim():'';if(!title||title.length>160)return null;
   const assignee=typeof raw.assignee==='string'?raw.assignee.trim():'';if(assignee.length>100)return null;
-  const patientId=typeof raw.patientId==='string'?raw.patientId:'';if(patientId&&(!refId.test(patientId)||(patientId.startsWith('p_')?!s.manualPatients[patientId]:!s.conversations[patientId.slice(3)])))return null;
+  const patientId=typeof raw.patientId==='string'?raw.patientId:'';if(patientId&&(!refId.test(patientId)||(patientId.startsWith('p_')?!s.manualPatients[patientId]:!s.conversations[conversationRef.fromReference(patientId)])))return null;
   let dueAt=raw.dueAt||null;if(dueAt!==null&&(typeof dueAt!=='string'||dueAt.length>40||!Number.isFinite(Date.parse(dueAt))||!/(?:Z|[+-]\d\d:\d\d)$/.test(dueAt)))return null;
   if(dueAt)dueAt=new Date(dueAt).toISOString();
   const due=typeof raw.due==='string'?raw.due:'без срока';const source=typeof raw.source==='string'?raw.source:'Вручную';if(due.length>150||source.length>150)return null;
   return {title,assignee:assignee||'—',patientId,dueAt,due,overdue:!!raw.overdue,done:!!raw.done,source};
 }
-function patientName(s,id){if(!id)return '—';if(id.startsWith('tg_')){const c=s.conversations[id.slice(3)];return c?.patient?.name||c?.name||'Telegram';}return s.manualPatients[id]?.name||'—';}
+function patientName(s,id){if(!id)return '—';if(id.startsWith('p_'))return s.manualPatients[id]?.name||'—';const conversationId=conversationRef.fromReference(id),c=conversationId?s.conversations[conversationId]:null;return c?.patient?.name||c?.name||'—';}
 function publicRecord(record,actor){const {legacyRecord,...visible}=record;if(actor?.role==='administrator'){delete visible.plan;delete visible.bonuses;}return visible;}
 function list(s,actor){ensure(s);return {patients:Object.values(s.manualPatients).map(p=>publicRecord(p,actor)),tasks:Object.values(s.manualTasks).map(t=>({...publicRecord(t,actor),patient:patientName(s,t.patientId)})),employees:Object.values(s.manualEmployees),staff:Object.values(s.staffUsers||{}).filter(u=>u.active).map(u=>({id:u.id,name:u.name,role:u.role,active:true}))};}
 function save(s,kind,id,data,actor,options={}){

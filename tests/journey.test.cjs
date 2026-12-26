@@ -1,6 +1,6 @@
 const sessionFixture=require('./session-fixture.cjs');
 const {test}=require('node:test');const assert=require('node:assert/strict');
-const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('../src/app');
+const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('./test-server.cjs');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 test('Серверные ручные карточки и задачи доступны двум браузерам и сохраняют видимость',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-ui-test-')),token='test-admin-token-long-enough-123456';

@@ -1,6 +1,6 @@
 'use strict';
-// Isolated experimental role interface. It is usable only with the server's
-// test-only restrictedMode capability; hiding elements is not authorization.
+// Restricted staff interface. The server supplies restrictedMode only for
+// configured manager/operator accounts; hiding elements is not authorization.
 (()=>{
  let root=null,timer=null,epoch=0,selected='',view='chats',busy=false,owner='';
  function remember(){if(!owner||!root||window.crmUser?.role!=='operator')return;try{sessionStorage.setItem('cliniccrm.restricted.'+owner,JSON.stringify({selected,view,composer:box('composer')?.value||''}));}catch(_){}}

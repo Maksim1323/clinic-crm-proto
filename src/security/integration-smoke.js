@@ -1,6 +1,10 @@
 'use strict';
-// Explicitly invoked, test-only checks: no Telegram messages or webhook modifications.
-const {readConfig}=require('../config'),{createExternalClient}=require('../integrations/http-client'),{createAI}=require('../integrations/ai'),{createGigachatFetch}=require('../integrations/gigachat-transport');
+// Explicitly invoked, synthetic-data checks. The Telegram check only opens an MTProto session; it sends no messages.
+const {readConfig}=require('../config');
+const {createExternalClient}=require('../integrations/http-client');
+const {createAI}=require('../integrations/ai');
+const {createGigachatFetch}=require('../integrations/gigachat-transport');
+const {createTelegramUser}=require('../integrations/telegram-user');
 async function runAi(env,fetchImpl=global.fetch){const config=readConfig(env);const transport=config.aiProvider==='gigachat'?createGigachatFetch(fetchImpl):fetchImpl;const ai=createAI(config,createExternalClient(transport),transport);if(ai.configError)throw Error('configuration');const output=await ai.staffAssist('summary',JSON.stringify([{role:'patient',text:'Синтетический тест: пожалуйста, перезвоните.'}]));if(!output.summary)throw Error('response');return {status:'ok',integration:'ai',provider:config.aiProvider};}
-async function runTelegram(env,fetchImpl=global.fetch){const config=readConfig(env);if(!/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(config.tg))throw Error('configuration');const external=createExternalClient(fetchImpl),base='https://api.telegram.org/bot'+config.tg+'/';const me=await external(base+'getMe',{});if(me.ok!==true||!me.result?.is_bot)throw Error('response');const hook=await external(base+'getWebhookInfo',{});if(hook.ok!==true||!hook.result||typeof hook.result.pending_update_count!=='number')throw Error('response');return {status:'ok',integration:'telegram',webhookConfigured:!!hook.result.url,pendingUpdateCount:hook.result.pending_update_count,webhookErrorReported:!!hook.result.last_error_date};}
+async function runTelegram(env,fetchImpl=global.fetch,dependencies={}){void fetchImpl;const config=readConfig(env),account=createTelegramUser(config,dependencies.telegramUserDependencies||{});if(!account.configured)throw Error('configuration');try{await account.start({loadState:async()=>({}),onMessage:async()=>{}});if(!account.isReady())throw Error('response');return {status:'ok',integration:'telegram',transport:'user-account'};}catch(_){throw Error('response');}finally{await account.close();}}
 module.exports={runAi,runTelegram};

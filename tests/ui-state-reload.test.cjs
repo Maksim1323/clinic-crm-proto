@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('../src/app');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('./test-server.cjs');
 test('Обновление восстанавливает раздел, карточку, черновики и не перезаписывает чужие изменения',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-ui-reload-')),key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters';const app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook},dataFile:path.join(dir,'state.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});const root='http://127.0.0.1:'+app.address().port;class Local extends ResourceLoader{fetch(url,o){return url.startsWith(root+'/')?super.fetch(url,o):null;}}
  const errors=[],vc=new VirtualConsole(),doms=[];vc.on('jsdomError',e=>errors.push(e.message));t.after(()=>doms.forEach(x=>x.window.close()));

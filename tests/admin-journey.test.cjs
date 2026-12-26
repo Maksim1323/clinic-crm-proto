@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('../src/app');const {phoneKey}=require('../src/workflow/patient-search');
+const {createServer}=require('./test-server.cjs');const {phoneKey}=require('../src/workflow/patient-search');
 const key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters';
 function id(n){return 'p_'+String(n).repeat(32)}
 function card(name,phone){return {name,phone,stageNum:1,history:[],plan:'план',bonuses:120,note:'заметка',visibility:{phone:false}};}
