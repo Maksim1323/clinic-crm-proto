@@ -493,10 +493,7 @@ function createServer(options={}) {
           if(current.version!==d.expectedVersion)return error(409,'Настройки изменились. Откройте раздел заново.');
           const merged=integrationSettings.mergeInput(current,d.settings);if(merged.errors.length)return response(400,{error:merged.errors.join(' ')});
           const next=merged.settings;next.version=current.version+1;next.updatedAt=new Date().toISOString();next.updatedBy=user.name;
-          const changed=integrationSettings.changedCategories(current,next),activatedChannels=integrationSettings.CHANNELS.filter(id=>next.channels[id].enabled&&JSON.stringify(next.channels[id])!==JSON.stringify(current.channels[id]));
-          if(activatedChannels.length&&d.confirmExternalConnections!==true)return error(400,'Перед включением или изменением активного канала подтвердите запуск подключения и чтения входящих сообщений.');
-          const aiChanged=changed.includes('ai'),autoReplyHasReadyChannel=integrationSettings.CHANNELS.some(id=>next.channels[id].enabled&&integrationSettings.complete(id,next.channels[id]));
-          if(integrationSettings.aiReady(next.ai)&&autoReplyHasReadyChannel&&(aiChanged||activatedChannels.length)&&d.confirmAutoReply!==true)return error(400,'Подтвердите, что настроенный ИИ может автоматически отправлять сообщения через включённые каналы.');
+          const changed=integrationSettings.changedCategories(current,next);
           state.integrationSettingsCipher=integrationSettings.encrypt(next,integrationSecretsKey);delete state.integrationsDisabledForRestoreDrill;
           state.channelHealth||={};for(const channel of changed)if(integrationSettings.CHANNELS.includes(channel))state.channelHealth[channel]={state:'unknown',checkedAt:new Date().toISOString(),issue:'configuration_changed'};
           identity.audit(state,user,'integration_settings_updated','integrations',changed.join(','));

@@ -27,7 +27,7 @@
   Object.values(secretHints).forEach(setId=>set(setId,''));set('integration-ai-key-hint','');
   el('integration-ai-scope-field').hidden=true;el('integration-ai-base-url-field').hidden=true;
   el('integration-ai-key-label').textContent='API key';el('integration-ai-model-label').textContent='Модель ИИ';
-  clearSecrets.clear();aiDraft=null;el('integration-confirm-connections').checked=false;el('integration-confirm-ai').checked=false;
+  clearSecrets.clear();aiDraft=null;
  }
  function secretState(data){
   for(const [path,id] of Object.entries(secretInputs)){
@@ -81,7 +81,7 @@
   el('integration-save').disabled=busy||!data.encryptionReady;
   if(!data.encryptionReady){set('integration-key-status','Для защищённого сохранения владелец сервиса должен один раз задать в Render INTEGRATION_SECRETS_KEY из 64 шестнадцатеричных символов и перезапустить Web Service. DATABASE_URL — отдельная инфраструктурная настройка PostgreSQL.');}
   else set('integration-key-status',data.source==='crm'?'Секреты хранятся в зашифрованном виде в CRM. Секретные поля скрыты.':data.source==='restore-drill'?'Интеграции отключены для изолированной тренировки восстановления. Сохраните проверенные настройки в CRM, чтобы включить их.':'Сейчас используются настройки окружения. После первого сохранения настройки будут храниться в CRM в зашифрованном виде.');
-  set('integration-result','Версия настроек: '+version+'.');set('integration-error','');
+  set('integration-result','');set('integration-error','');
  }
  function inputSettings(){
   captureAiProvider();
@@ -116,11 +116,11 @@
  };
  window.crmSaveIntegrations=async function(){
   if(busy||window.crmUser?.role!=='manager'||!saved?.encryptionReady)return;
-  const id=++request,button=el('integration-save'),confirmConnections=el('integration-confirm-connections').checked,confirmAutoReply=el('integration-confirm-ai').checked;
+  const id=++request,button=el('integration-save');
   busy=true;button.disabled=true;set('integration-error','');set('integration-result','Сохраняем…');
   try{
-   const result=await window.crmApi('/api/manage/integrations','PUT',{expectedVersion:version,settings:inputSettings(),confirmExternalConnections:confirmConnections,confirmAutoReply});
-   if(id!==request)return;resetFields();fill(result.current);if(window.crmRefreshChannelStatus)await window.crmRefreshChannelStatus();set('integration-result','Настройки сохранены. Состояние подключений обновится после проверки каналов.');await window.crmSaved(button);
+   const result=await window.crmApi('/api/manage/integrations','PUT',{expectedVersion:version,settings:inputSettings()});
+   if(id!==request)return;resetFields();fill(result.current);if(window.crmRefreshChannelStatus)await window.crmRefreshChannelStatus();set('integration-result','Сохранено.');await window.crmSaved(button);
   }catch(e){if(id===request){set('integration-result','');set('integration-error',e.message);}}
   finally{if(id===request){busy=false;button.disabled=!saved?.encryptionReady;}}
  };
