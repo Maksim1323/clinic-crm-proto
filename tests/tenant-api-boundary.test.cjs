@@ -39,5 +39,6 @@ test('tenant API resolves scope from session and blocks global integrations',asy
  }finally{server.emit('close');}
 });
 test('tenant mode rejects global bot, global webhook and simulated adapters',()=>{
- const f=fixtures();for(const options of [{tenantStore:f.store,env:{TELEGRAM_BOT_TOKEN:'fake'}},{tenantStore:f.store,env:{TELEGRAM_WEBHOOK_SECRET:'fake'}},{tenantStore:f.store,env:{AI_AUTO_REPLY:'true'}},{tenantStore:f.store,testStore:{},env:{}},{tenantStore:f.store,testOrganizations:{},env:{}}])assert.throws(()=>createServer(options),/unsafe_tenant_configuration/);
+ const f=fixtures();for(const options of [{tenantStore:f.store,env:{TELEGRAM_BOT_TOKEN:'fake'}},{tenantStore:f.store,env:{TELEGRAM_WEBHOOK_SECRET:'fake'}},{tenantStore:f.store,testStore:{},env:{}},{tenantStore:f.store,testOrganizations:{},env:{}}])assert.throws(()=>createServer(options),/unsafe_tenant_configuration/);
+ const ignoresAutoReplyEnv=createServer({tenantStore:f.store,env:{AI_AUTO_REPLY:'false'}});assert.ok(ignoresAutoReplyEnv);ignoresAutoReplyEnv.emit('close');
 });

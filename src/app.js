@@ -42,7 +42,8 @@ function createServer(options={}) {
   const environmentConfig={...config};
   const integrationSecretsKey=integrationSettings.keyFromEnv(env.INTEGRATION_SECRETS_KEY);
   let activeIntegrationSettings=integrationSettings.fromEnvironment(environmentConfig);
-  let integrationSource='environment',integrationsInitialized=false,autoEnabled=activeIntegrationSettings.ai.autoReplyEnabled;
+  let integrationSource='environment',integrationsInitialized=false;
+  const autoEnabled=integrationSettings.AUTO_REPLY_ENABLED;
   let ai,telegramUser,vk,whatsapp,gmail,mailru;
   const legacyBotConfigurationPresent=!!(env.TELEGRAM_BOT_TOKEN||env.TELEGRAM_WEBHOOK_SECRET);
   if(legacyBotConfigurationPresent&&!options.testOrganizations&&!options.tenantStore)throw Error('legacy_telegram_configuration_removed');
@@ -69,7 +70,7 @@ function createServer(options={}) {
   // Internal tenant adapter only: ordinary startup cannot select it yet. Keep
   // every unscoped access forbidden even if the injected adapter has one.
   const tenantStore=options.tenantStore||null;
-  if(tenantStore&&(options.testStore||options.testOrganizations||options.testBots||options.testSimulatedAutoReply||options.testSimulatedWebhook||legacyBotConfigurationPresent||config.telegramApiId||config.telegramApiHash||config.telegramSession||autoEnabled))throw Error('unsafe_tenant_configuration');
+  if(tenantStore&&(options.testStore||options.testOrganizations||options.testBots||options.testSimulatedAutoReply||options.testSimulatedWebhook||legacyBotConfigurationPresent||config.telegramApiId||config.telegramApiHash||config.telegramSession))throw Error('unsafe_tenant_configuration');
   if(tenantStore&&(!tenantStore.ready||typeof tenantStore.ready.then!=='function'||typeof tenantStore.check!=='function'||typeof tenantStore.login!=='function'||typeof tenantStore.transactByToken!=='function'||typeof tenantStore.close!=='function'))throw Error('invalid_tenant_store');
   const store=tenantStore?{ready:tenantStore.ready,kind:tenantStore.kind,transact:async()=>{throw Error('unscoped_tenant_transaction_forbidden');},close:()=>tenantStore.close()}:options.testStore||openTransactionStore(config);
   const external=createExternalClient(callFetch);
@@ -81,12 +82,11 @@ function createServer(options={}) {
   // Explicit internal test injection only; no environment or HTTP switch can
   // activate tenant auto-reply. Never accept a real global Telegram token here.
   const testSimulatedAuto=options.testSimulatedAutoReply===true;
-  if(testSimulatedAuto&&(!testOrganizations||!testBots||!autoEnabled||legacyBotConfigurationPresent||config.telegramApiId||config.telegramApiHash||config.telegramSession))throw Error('invalid_test_ai_simulation');
+  if(testSimulatedAuto&&(!testOrganizations||!testBots||legacyBotConfigurationPresent||config.telegramApiId||config.telegramApiHash||config.telegramSession))throw Error('invalid_test_ai_simulation');
   const simulatedWebhook=options.testSimulatedWebhook||null;
   if(simulatedWebhook&&(!testSimulatedAuto||typeof simulatedWebhook.activate!=='function'))throw Error('invalid_test_webhook_simulation');
   const testTelegramWebhookSecret=options.testTelegramWebhook&&typeof options.testTelegramWebhook.secret==='string'?options.testTelegramWebhook.secret:null;
   if(options.testTelegramWebhook&&(typeof testTelegramWebhookSecret!=='string'||!testTelegramWebhookSecret||testTelegramWebhookSecret.length>256||testOrganizations||tenantStore))throw Error('invalid_test_telegram_webhook');
-  if(testOrganizations&&autoEnabled&&!testSimulatedAuto)throw Error('experimental_ai_queue_disabled');
   function makeProviderSet(settings){
     const runtimeConfig={...environmentConfig,...integrationSettings.toRuntimeConfig(settings)};
     const aiFetch=runtimeConfig.aiProvider==='gigachat'&&!options.fetch?createGigachatFetch(callFetch):callFetch;
@@ -100,7 +100,6 @@ function createServer(options={}) {
   }
   function installProviderSet(settings,set=makeProviderSet(settings)){
     Object.assign(config,integrationSettings.toRuntimeConfig(settings));
-    autoEnabled=settings.ai.autoReplyEnabled;
     activeIntegrationSettings=settings;
     ai=set.ai;telegramUser=set.telegramUser;vk=set.vk;whatsapp=set.whatsapp;gmail=set.gmail;mailru=set.mailru;
   }
@@ -159,7 +158,8 @@ function createServer(options={}) {
     const info=initialContext?'Начальный запрос: '+initialContext+' | '+shortContext(c):shortContext(c);
     delete c.intake;c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;delete c.waitingPaused;
     c.handoff={reason:String(reason||'Нужна проверка сотрудника').slice(0,300),summary:String(summary||info).slice(0,1200),initialContext,at:new Date().toISOString()};autoAssign(state,c,preferred);
-    if(wasAi&&channelConfigured(c.channel||'telegram')&&autoEnabled&&!suppressNotice)state.jobs.push({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:emergency(c.messages.at(-1)?.text)});
+    const urgentNotice=emergency(c.messages.at(-1)?.text);
+    if(wasAi&&channelConfigured(c.channel||'telegram')&&autoEnabled&&(!ai.configError||urgentNotice)&&!suppressNotice)state.jobs.push({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:urgentNotice});
   }
   function waitingIssue(c,issue){if(c.mode==='waiting'&&c.handoff&&!c.handoff.reason.includes(issue))c.handoff.reason=(issue+' · '+c.handoff.reason).slice(0,300);}
   function pauseWaiting(c,issue){if(c.mode==='waiting'){c.waitingPaused=true;waitingIssue(c,issue);}}
@@ -178,19 +178,26 @@ function createServer(options={}) {
       if(c.mode==='waiting')pauseWaiting(c,'Настройки ИИ изменились: проверьте диалог');else transfer(state,c,'Настройки ИИ изменились: проверьте диалог');job.stage='done';return {skip:true};
     }
     if(job.kind==='notice'){
-      if(initial(c).mode!=='waiting'||!channelConfigured(c.channel||'telegram')||!autoEnabled||c.waitingPaused){job.stage='done';return {skip:true};}
+      const fixedUrgentNotice=job.urgent&&emergency(c.messages.filter(m=>m.direction==='in').at(-1)?.text);
+      if(initial(c).mode!=='waiting'||!channelConfigured(c.channel||'telegram')||!autoEnabled||(ai.configError&&!fixedUrgentNotice)||c.waitingPaused){job.stage='done';return {skip:true};}
       const notice=queueHandoffNotice(c,job), owner=crypto.randomUUID();job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='sending';
       state.sends[job.id]={chatId:c.id,status:'pending',at:new Date().toISOString()};
       return {jobId:job.id,owner,chatId:c.id,channel:c.channel||'telegram',channelAddress:c.channelAddress||c.id,providerConversationId:c.providerConversationId,emailSubject:c.emailSubject,replyToMessageId:c.replyToMessageId,emailReferences:c.emailReferences,notice:true,text:notice.text,asked:notice.asked,before:c.messages.filter(m=>m.direction==='in').at(-1)?.id};
     }
     if(initial(c).mode!==expected||(waiting&&c.waitingPaused)){job.stage='done';return {skip:true};}
-    if(!autoEnabled||!channelConfigured(c.channel||'telegram')||(!waiting&&ai.configError)){ if(!waiting)transfer(state,c,ai.configError||'ИИ выключен или не настроен');job.stage='done';return {skip:true};}
+    const fixedUrgentReply=waiting&&job.urgent&&typeof job.reply==='string'&&!!job.reply;
+    if(!channelConfigured(c.channel||'telegram')||(!fixedUrgentReply&&ai.configError)){
+      if(!waiting)transfer(state,c,ai.configError||'Канал не настроен или не готов для автоответа');
+      else if(ai.configError)waitingIssue(c,'ИИ не настроен: автоматический ответ недоступен');
+      job.stage='done';return {skip:true};
+    }
     const owner=crypto.randomUUID();job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='generating';
     return {jobId:job.id,owner,chatId:c.id,channel:c.channel||'telegram',channelAddress:c.channelAddress||c.id,providerConversationId:c.providerConversationId,emailSubject:c.emailSubject,replyToMessageId:c.replyToMessageId,emailReferences:c.emailReferences,waiting,expected,version:c.modeVersion||0,settingsVersion:activeSettings.version,clinic:activeSettings.config,kind:job.kind,reply:job.reply,urgent:!!job.urgent,history:context(c),updateId:job.updateId};
   });}
   async function generate(task){
+    if(ai.configError&&!task.urgent)return {unconfigured:true};
     try {
-      return {decision:task.kind==='intake'||(task.waiting&&task.reply)?{action:'reply',reply:task.reply,reason:'',summary:''}:task.waiting&&ai.configError?{action:'reply',reply:WAITING_FALLBACK,reason:'',summary:''}:await ai.decide(task.history,{waiting:task.waiting,clinic:task.clinic})};
+      return {decision:task.kind==='intake'||(task.waiting&&task.reply)?{action:'reply',reply:task.reply,reason:'',summary:''}:await ai.decide(task.history,{waiting:task.waiting,clinic:task.clinic})};
     }catch(e){return {failure:aiFailureReason(e,config.aiProvider)};}
   }
   async function prepareSend(task,outcome){return store.transact(state=>{
@@ -200,6 +207,7 @@ function createServer(options={}) {
     if(c.mode!==task.expected||(c.modeVersion||0)!==task.version||(task.waiting&&c.waitingPaused)){job.stage='done';return null;}
     if(aiSettings.current(state).version!==task.settingsVersion){if(task.waiting)pauseWaiting(c,'Настройки ИИ изменились: проверьте диалог');else transfer(state,c,'Настройки ИИ изменились: проверьте диалог');job.stage='done';return null;}
     let decision=outcome.decision;
+    if(outcome.unconfigured){if(task.waiting)waitingIssue(c,'ИИ не настроен: автоматический ответ недоступен');else transfer(state,c,'ИИ не настроен или канал не готов для автоответа');job.stage='done';return null;}
     if(outcome.failure){if(task.waiting){waitingIssue(c,outcome.failure);decision={action:'reply',reply:WAITING_FALLBACK,reason:'',summary:''};}else{transfer(state,c,outcome.failure);job.stage='done';return null;}}
     if(!task.urgent&&state.jobs.some(next=>next.chatId===c.id&&next.stage==='queued'&&next.kind!=='notice')){job.stage='done';return null;}
     if(decision.action==='handoff'||!decision.reply.trim()||decision.reply.length>3500||riskyOutput(decision.reply)){
@@ -269,7 +277,7 @@ function createServer(options={}) {
     }
     if(c.mode==='ai'){
       if(newLeadFollowUp)transfer(state,c,reason||'Новое обращение о записи или стоимости — требуется проверка сотрудника',undefined,true,custom?.assigneeUserId);
-      else if(reason)transfer(state,c,reason,undefined,false,custom?.assigneeUserId);else if(!autoEnabled)transfer(state,c,'Автоответ ИИ выключен: нужен сотрудник');else if(!channelConfigured(channel))transfer(state,c,'Канал не настроен для автоответа: нужен сотрудник');else{
+      else if(reason)transfer(state,c,reason,undefined,false,custom?.assigneeUserId);else if(!channelConfigured(channel))transfer(state,c,'Канал не включён или не готов для автоответа: нужен сотрудник');else{
         const intake=routeIntake(c,text,settings.config.wording);
         if(intake){state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind!=='notice').forEach(j=>j.stage='done');if(intake.handoff)transfer(state,c,intake.handoff);else state.jobs.push({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'intake',reply:intake.reply,settingsVersion:settings.version,stage:'queued'});}
         else state.jobs.push({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,settingsVersion:settings.version,stage:'queued'});
@@ -487,8 +495,8 @@ function createServer(options={}) {
           const next=merged.settings;next.version=current.version+1;next.updatedAt=new Date().toISOString();next.updatedBy=user.name;
           const changed=integrationSettings.changedCategories(current,next),activatedChannels=integrationSettings.CHANNELS.filter(id=>next.channels[id].enabled&&JSON.stringify(next.channels[id])!==JSON.stringify(current.channels[id]));
           if(activatedChannels.length&&d.confirmExternalConnections!==true)return error(400,'Перед включением или изменением активного канала подтвердите запуск подключения и чтения входящих сообщений.');
-          const aiChanged=changed.includes('ai');
-          if(next.ai.autoReplyEnabled&&(!current.ai.autoReplyEnabled||aiChanged)&&d.confirmAutoReply!==true)return error(400,'Подтвердите отдельно, что автоответ ИИ может отправлять сообщения в настроенных каналах.');
+          const aiChanged=changed.includes('ai'),autoReplyHasReadyChannel=integrationSettings.CHANNELS.some(id=>next.channels[id].enabled&&integrationSettings.complete(id,next.channels[id]));
+          if(integrationSettings.aiReady(next.ai)&&autoReplyHasReadyChannel&&(aiChanged||activatedChannels.length)&&d.confirmAutoReply!==true)return error(400,'Подтвердите, что настроенный ИИ может автоматически отправлять сообщения через включённые каналы.');
           state.integrationSettingsCipher=integrationSettings.encrypt(next,integrationSecretsKey);delete state.integrationsDisabledForRestoreDrill;
           state.channelHealth||={};for(const channel of changed)if(integrationSettings.CHANNELS.includes(channel))state.channelHealth[channel]={state:'unknown',checkedAt:new Date().toISOString(),issue:'configuration_changed'};
           identity.audit(state,user,'integration_settings_updated','integrations',changed.join(','));
@@ -725,11 +733,11 @@ function createServer(options={}) {
         try{const orgId=await testOrganizations.organizationForToken(token);testChatBotReady=!!await testBots.credentials(orgId);}
         catch(e){if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;}
       }
-      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');const channel=c.channel||'telegram',channelReference=conversationRef.reference(c),channelReady=channelAvailable(channel,testChatBotReady),waitingAiActive=!!(autoEnabled&&channelReady&&c.mode==='waiting'&&!c.waitingPaused);if(restrictedRolesEnabled&&u.role==='operator')return response(200,restrictedRoles.operatorConversation(c,u,autoEnabled,waitingAiActive,channelReady));return response(200,{id:c.id,channel,channelReference,channelConfigured:channelReady,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive,...telegramPatient.view(c,u),patientReference:channelReference,patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,channelReference)});});return json(res,result.status,result.data);}
+      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');const channel=c.channel||'telegram',channelReference=conversationRef.reference(c),channelReady=channelAvailable(channel,testChatBotReady),aiConfigured=testSimulatedAuto||!ai.configError,waitingAiActive=!!(autoEnabled&&channelReady&&aiConfigured&&c.mode==='waiting'&&!c.waitingPaused);if(restrictedRolesEnabled&&u.role==='operator')return response(200,restrictedRoles.operatorConversation(c,u,autoEnabled,waitingAiActive,channelReady,aiConfigured));return response(200,{id:c.id,channel,channelReference,channelConfigured:channelReady,aiConfigured,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive,...telegramPatient.view(c,u),patientReference:channelReference,patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,channelReference)});});return json(res,result.status,result.data);}
       if(req.method==='POST'&&action==='assign'){const d=await body(req);if(typeof d.assigneeUserId!=='string')return fail(res,400,'Выберите сотрудника.');const r=await tx((s,u)=>{const c=s.conversations[id];if(!c)return error(404,'Чат не найден');if(d.assigneeUserId&&(!identity.VALID_ID.test(d.assigneeUserId)||!s.staffUsers[d.assigneeUserId]?.active))return error(400,'Выберите активного сотрудника.');if(restrictedRolesEnabled&&d.assigneeUserId!==c.assigneeUserId&&s.staffUsers[d.assigneeUserId]?.role==='manager')return error(400,'Управляющему нельзя назначить работу с диалогом.');c.assigneeUserId=d.assigneeUserId;identity.audit(s,u,'conversation_assigned','conversation',id);return response(200,{ok:true});});return json(res,r.status,r.data);}
       if(req.method==='POST'&&['take','resume'].includes(action)){
         const result=await tx(state=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
-          if(action==='resume'&&(!autoEnabled||!channelAvailable(c.channel||'telegram',testChatBotReady)||(!testSimulatedAuto&&ai.configError)))return error(503,testSimulatedAuto?'Тестовый бот не подключён.':ai.configError||'Автоответ ИИ не включён или канал не настроен.');
+          if(action==='resume'&&(!channelAvailable(c.channel||'telegram',testChatBotReady)||(!testSimulatedAuto&&ai.configError)))return error(503,testSimulatedAuto?'Тестовый бот не подключён.':ai.configError||'Настройте ИИ и включите готовый канал для автоответа.');
           if(state.jobs.some(j=>j.chatId===id&&(j.stage==='sending'||(action==='resume'&&j.stage==='generating'))))return error(409,'Завершается предыдущее действие; обновите чат через несколько секунд.');
           delete c.intake;delete c.awaitingContactReply;delete c.waitingPaused;c.modeVersion=(c.modeVersion||0)+1;state.jobs.filter(j=>j.chatId===id&&j.stage==='queued').forEach(j=>j.stage='done');
           if(action==='resume'){c.mode='ai';c.handoff=null;}else{c.mode='assigned';if(!c.handoff)c.handoff={reason:'Сотрудник взял диалог в работу',summary:shortContext(c),at:new Date().toISOString()};}identity.audit(state,actor,action==='take'?'conversation_taken':'conversation_resumed','conversation',id);return response(200,{ok:true});});return json(res,result.status,result.data);

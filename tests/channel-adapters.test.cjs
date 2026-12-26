@@ -12,7 +12,7 @@ function response(data,status=200){return {ok:status>=200&&status<300,status,jso
 const mime=(headers,body)=>Buffer.from(headers.join('\r\n')+'\r\n\r\n'+body,'utf8');
 
 test('каналы по умолчанию отключены; poll interval валидируется',()=>{
- const config=readConfig({});assert.equal(config.autoEnabled,false);assert.equal(config.channelPollIntervalMs,30000);assert.equal(config.vkGroupId,'');assert.equal(config.gmailRefreshToken,'');
+ const config=readConfig({});assert.equal(config.autoEnabled,true);assert.equal(config.channelPollIntervalMs,30000);assert.equal(config.vkGroupId,'');assert.equal(config.gmailRefreshToken,'');
  assert.equal(readConfig({CHANNEL_POLL_INTERVAL_MS:'5000'}).channelPollIntervalMs,30000);assert.equal(readConfig({CHANNEL_POLL_INTERVAL_MS:'45000'}).channelPollIntervalMs,45000);
 });
 

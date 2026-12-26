@@ -21,11 +21,11 @@ const fetchInTest=(...args)=>global.fetch(...args);
 const post=(root,url,payload,headers={})=>fetchInTest(root+url,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(payload)});
 const seedState=(file,state)=>fs.writeFileSync(file,JSON.stringify(state),{mode:0o600});
 
-test('VK webhook creates an inbox conversation; CRM reply uses the community token; AI stays off',async t=>{
+test('VK webhook creates an inbox conversation; no AI reply without a configured AI provider',async t=>{
  const env={ADMIN_TOKEN:'vk-setup-key-for-integration-tests-123456',VK_GROUP_ID:'12345',VK_COMMUNITY_ACCESS_TOKEN:'vk-private-token',VK_CALLBACK_SECRET:'vk-hook-secret',VK_CONFIRMATION_TOKEN:'vk-confirm-code'};const sent=[];
  const outbound=async(url,options={})=>{if(url==='https://api.vk.com/method/messages.send'){sent.push({url,options});return jsonResponse({response:777});}throw Error('unexpected external request '+url);};
  const app=await start(t,env,outbound);
- const status=await app.request('/api/channels');assert.equal(status.status,200);assert.equal(status.body.aiAutoReplyEnabled,false);assert.equal(status.body.items.find(x=>x.id==='vk').configured,true);assert.equal(status.body.items.find(x=>x.id==='gmail').configured,false);assert.doesNotMatch(JSON.stringify(status.body),/vk-private-token|vk-hook-secret/);
+ const status=await app.request('/api/channels');assert.equal(status.status,200);assert.equal(status.body.aiAutoReplyEnabled,true);assert.equal(status.body.items.find(x=>x.id==='vk').configured,true);assert.equal(status.body.items.find(x=>x.id==='gmail').configured,false);assert.doesNotMatch(JSON.stringify(status.body),/vk-private-token|vk-hook-secret/);
  let response=await post(app.root,'/api/vk/callback',{type:'confirmation',group_id:12345,secret:'vk-hook-secret'});assert.equal(response.status,200);assert.equal(await response.text(),'vk-confirm-code');
  response=await post(app.root,'/api/vk/callback',{type:'message_new',group_id:12345,secret:'wrong',event_id:'bad',object:{message:{peer_id:2000000001,text:'hello'}}});assert.equal(response.status,403);
  const event={type:'message_new',group_id:12345,secret:'vk-hook-secret',event_id:'vk-event-1',object:{message:{id:10,peer_id:2000000001,from_id:7654321,date:1700000000,text:'Хочу записаться на чистку'}}};
@@ -52,7 +52,7 @@ test('WhatsApp GET challenge and signed POST are verified; only matching phone r
  const inbox=await app.request('/api/telegram/conversations');assert.equal(inbox.body.items.length,1);assert.equal(inbox.body.items[0].id,'wa_491234567890');assert.equal(inbox.body.items[0].channel,'whatsapp');
  const chat=await app.request('/api/telegram/conversations/wa_491234567890');assert.equal(chat.status,200);assert.equal(chat.body.messages.length,1);assert.equal(chat.body.name,'Anna');
  const sentReply=await app.request('/api/telegram/conversations/wa_491234567890/send','POST',{text:'Hallo, wir melden uns.',requestId:'wa-send-request-00000001'});assert.equal(sentReply.status,200);assert.equal(sent.length,1);assert.equal(JSON.parse(sent[0].options.body).to,'491234567890');assert.equal(JSON.parse(sent[0].options.body).text.body,'Hallo, wir melden uns.');assert.equal(sent[0].options.headers.authorization,'Bearer wa-private-token');
- const status=await app.request('/api/channels');assert.equal(status.body.aiAutoReplyEnabled,false);
+ const status=await app.request('/api/channels');assert.equal(status.body.aiAutoReplyEnabled,true);
 });
 
 test('Gmail poll imports a new email and CRM replies in the original Gmail thread',async t=>{

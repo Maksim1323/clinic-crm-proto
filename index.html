@@ -432,14 +432,13 @@
       <details open style="margin:10px 0"><summary style="font-weight:600">ИИ и автоответ</summary>
         <div class="form-grid" style="margin-top:10px">
           <div class="form-field"><label for="integration-ai-provider">Провайдер ИИ</label><select id="integration-ai-provider"><option value="gemini">Gemini</option><option value="gigachat">GigaChat</option><option value="openai">OpenAI-совместимый API</option></select></div>
-          <label class="form-check"><input type="checkbox" id="integration-ai-auto" /> Автоответ ИИ включён</label>
           <div class="form-field"><label id="integration-ai-key-label" for="integration-ai-key">Gemini API key</label><input id="integration-ai-key" type="password" autocomplete="new-password" maxlength="8192" /><small id="integration-ai-key-hint"></small><button id="integration-ai-key-clear" type="button" class="badge" data-clear-secret="ai.geminiApiKey">Удалить сохранённый ключ</button></div>
           <div class="form-field"><label id="integration-ai-model-label" for="integration-ai-model">Модель Gemini</label><input id="integration-ai-model" maxlength="160" /></div>
           <div class="form-field" id="integration-ai-scope-field" hidden><label for="integration-giga-scope">Область доступа GigaChat</label><select id="integration-giga-scope"><option value="GIGACHAT_API_PERS">Физическое лицо</option><option value="GIGACHAT_API_B2B">Бизнес</option><option value="GIGACHAT_API_CORP">Корпоративный</option></select></div>
           <div class="form-field full" id="integration-ai-base-url-field" hidden><label for="integration-openai-url">HTTPS-адрес API</label><input id="integration-openai-url" type="url" maxlength="500" placeholder="https://api.example.com/v1" /></div>
         </div>
         <p id="integration-ai-requirements" role="status" style="font-size:12px;color:#64748b"></p>
-        <p style="font-size:12px;color:#b45309">Включение автоответа разрешает ИИ отправлять сообщения через включённые каналы. Если диалог передан сотруднику, ИИ продолжает отвечать на новые сообщения и задавать уместные уточняющие вопросы, пока сотрудник не нажмёт «Взять в работу». Изменение провайдера применяется к следующим запросам. Поля ключа, модели и параметров показываются только для выбранного провайдера.</p>
+        <p style="font-size:12px;color:#b45309">Автоответ постоянно включён в логике CRM; переключателя нет. Ответы возможны только при настроенном ИИ и включённом, готовом канале. Если диалог передан сотруднику, ИИ продолжает отвечать на новые сообщения и задавать уместные уточняющие вопросы, пока сотрудник не нажмёт «Взять в работу». При сохранении настроенного ИИ и активного канала подтвердите, что он может отправлять сообщения. Изменение провайдера применяется к следующим запросам. Поля ключа, модели и параметров показываются только для выбранного провайдера.</p>
       </details>
       <details style="margin:10px 0"><summary style="font-weight:600">Telegram · обычный аккаунт MTProto</summary>
         <p style="font-size:12px;color:#64748b">Bot API не поддерживается. Укажите уже созданную MTProto-сессию и API ID/hash. Сайт не запрашивает код входа и пароль Telegram и не запускает интерактивную авторизацию.</p>
@@ -491,7 +490,7 @@
         </div>
       </details>
       <label class="form-check" style="margin-top:12px"><input type="checkbox" id="integration-confirm-connections" /> Подтверждаю запуск/чтение входящих во включённых каналах после сохранения</label>
-      <label class="form-check" style="margin-top:8px"><input type="checkbox" id="integration-confirm-ai" /> Подтверждаю, что автоответ ИИ может отправлять сообщения</label>
+      <label class="form-check" style="margin-top:8px"><input type="checkbox" id="integration-confirm-ai" /> Подтверждаю, что настроенный ИИ может автоматически отправлять сообщения через включённые каналы</label>
       <p id="integration-result" role="status" style="font-size:12px;white-space:pre-wrap;margin-top:8px"></p><p id="integration-error" role="alert" style="font-size:12px;color:#e11d48"></p>
       <div class="modal-actions"><button type="button" onclick="crmCloseIntegrations()">Закрыть</button><button type="button" class="ok" id="integration-save" onclick="crmSaveIntegrations()">Сохранить настройки</button></div>
     </div>

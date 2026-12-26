@@ -6,6 +6,7 @@ const AAD=Buffer.from('cliniccrm-integration-settings-v1');
 const KEY_RE=/^[a-f0-9]{64}$/i;
 const PROVIDERS=new Set(['gemini','gigachat','openai']);
 const CHANNELS=['telegram','vk','gmail','mailru','whatsapp'];
+const AUTO_REPLY_ENABLED=true;
 const SECRET_PATHS=[
  'ai.geminiApiKey','ai.gigachatAuthKey','ai.openaiApiKey',
  'channels.telegram.apiHash','channels.telegram.session',
@@ -43,13 +44,16 @@ function decrypt(box,key){
   const decipher=crypto.createDecipheriv('aes-256-gcm',key,iv);decipher.setAAD(AAD);decipher.setAuthTag(tag);
   const value=JSON.parse(Buffer.concat([decipher.update(data),decipher.final()]).toString('utf8'));
   if(!value||typeof value!=='object'||Array.isArray(value)||!Number.isSafeInteger(value.version)||!value.ai||!value.channels)throw Error('invalid_payload');
+  // Older encrypted records may contain autoReplyEnabled:false. Treat it as a
+  // legacy field only; it must never disable the current runtime behavior.
+  value.ai.autoReplyEnabled=AUTO_REPLY_ENABLED;
   return value;
  }catch(_){throw Error('integration_settings_invalid');}
 }
 function blank(){
  return {
   version:0,updatedAt:'',updatedBy:'',
-  ai:{provider:'gemini',autoReplyEnabled:false,geminiApiKey:'',geminiModel:'gemini-2.5-flash',gigachatAuthKey:'',gigachatModel:'GigaChat',gigachatScope:'GIGACHAT_API_PERS',openaiApiKey:'',openaiModel:'',openaiBaseUrl:'https://api.openai.com/v1'},
+  ai:{provider:'gemini',autoReplyEnabled:AUTO_REPLY_ENABLED,geminiApiKey:'',geminiModel:'gemini-2.5-flash',gigachatAuthKey:'',gigachatModel:'GigaChat',gigachatScope:'GIGACHAT_API_PERS',openaiApiKey:'',openaiModel:'',openaiBaseUrl:'https://api.openai.com/v1'},
   channels:{
    telegram:{enabled:false,apiId:'',apiHash:'',session:''},
    vk:{enabled:false,groupId:'',accessToken:'',callbackSecret:'',confirmationToken:'',apiVersion:'5.199'},
@@ -80,7 +84,7 @@ function aiReady(ai){
 }
 function fromEnvironment(config){
  const value=blank();value.ai={
-  provider:config.aiProvider,autoReplyEnabled:!!config.autoEnabled,
+  provider:config.aiProvider,autoReplyEnabled:AUTO_REPLY_ENABLED,
   geminiApiKey:config.gemini||'',geminiModel:config.geminiModel||'gemini-2.5-flash',
   gigachatAuthKey:config.gigachatKey||'',gigachatModel:config.gigachatModel||'GigaChat',gigachatScope:config.gigachatScope||'GIGACHAT_API_PERS',
   openaiApiKey:config.openaiKey||'',openaiModel:config.openaiModel||'',openaiBaseUrl:config.openaiBaseUrl||'https://api.openai.com/v1'
@@ -100,10 +104,10 @@ function setPath(value,path,content){const parts=path.split('.');let node=value;
 function mergeInput(current,input){
  const errors=[];
  if(!input||typeof input!=='object'||Array.isArray(input)||!input.ai||typeof input.ai!=='object'||Array.isArray(input.ai)||!input.channels||typeof input.channels!=='object'||Array.isArray(input.channels))return {errors:['Проверьте формат настроек интеграций.']};
- const next=structuredClone(current);
+ const next=structuredClone(current);next.ai.autoReplyEnabled=AUTO_REPLY_ENABLED;
  for(const field of aiFields){
   const value=input.ai[field];if(secretSet.has('ai.'+field)){if(value!==undefined&&typeof value!=='string')errors.push('Проверьте поле ключа ИИ.');else if(typeof value==='string'&&value.length){if(value.length>8192)errors.push('Слишком длинное значение секрета.');else next.ai[field]=value;}}
-  else if(field==='autoReplyEnabled'){if(typeof value!=='boolean')errors.push('Проверьте переключатель автоответа.');else next.ai[field]=value;}
+  else if(field==='autoReplyEnabled'){if(value===false)errors.push('Автоответ ИИ всегда включён и не может быть отключён.');else if(value!==undefined&&value!==true)errors.push('Некорректное значение режима автоответа.');next.ai.autoReplyEnabled=AUTO_REPLY_ENABLED;}
   else if(value!==undefined){if(typeof value!=='string'||value.length>1024)errors.push('Проверьте текстовые настройки ИИ.');else next.ai[field]=value.trim();}
  }
  for(const id of CHANNELS){const submitted=input.channels[id];if(!submitted||typeof submitted!=='object'||Array.isArray(submitted)){errors.push('Проверьте настройки каналов.');continue;}
@@ -127,18 +131,17 @@ function mergeInput(current,input){
   try{const url=new URL(next.ai.openaiBaseUrl);if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash)errors.push('Для OpenAI укажите безопасный HTTPS-адрес без логина и токена в URL.');}catch(_){errors.push('Проверьте адрес OpenAI-compatible API.');}
  }
  for(const id of CHANNELS)if(next.channels[id].enabled&&!complete(id,next.channels[id]))errors.push('Для включаемого канала заполните все обязательные поля: '+({telegram:'Telegram MTProto',vk:'VK',gmail:'Gmail',mailru:'Mail.ru',whatsapp:'WhatsApp'})[id]+'.');
- if(next.ai.autoReplyEnabled){if(!aiReady(next.ai))errors.push('Для автоответа проверьте ключ, модель и параметры выбранного ИИ.');if(!CHANNELS.some(id=>next.channels[id].enabled&&complete(id,next.channels[id])))errors.push('Включите хотя бы один настроенный канал перед автоответом ИИ.');}
  if(errors.length)return {errors:[...new Set(errors)]};
  return {settings:next,errors:[]};
 }
 function publicSettings(settings,{encryptionReady,source}){
- const ai={...settings.ai};for(const field of aiSecretFields){ai[field+'Configured']=!!settings.ai[field];delete ai[field];}
+ const ai={...settings.ai,autoReplyEnabled:AUTO_REPLY_ENABLED};for(const field of aiSecretFields){ai[field+'Configured']=!!settings.ai[field];delete ai[field];}
  const channels={};for(const id of CHANNELS){channels[id]={...settings.channels[id],hasSecrets:{}};for(const field of channelSecretFields[id]){channels[id].hasSecrets[field]=!!settings.channels[id][field];delete channels[id][field];}}
  return {version:settings.version||0,updatedAt:settings.updatedAt||'',updatedBy:settings.updatedBy||'',source,encryptionReady:!!encryptionReady,ai,channels};
 }
 function toRuntimeConfig(settings){
  const ai=settings.ai,t=settings.channels.telegram,v=settings.channels.vk,w=settings.channels.whatsapp,g=settings.channels.gmail,m=settings.channels.mailru;
- return {autoEnabled:ai.autoReplyEnabled,aiProvider:ai.provider,gemini:ai.geminiApiKey,geminiModel:ai.geminiModel,gigachatKey:ai.gigachatAuthKey,gigachatModel:ai.gigachatModel,gigachatScope:ai.gigachatScope,openaiKey:ai.openaiApiKey,openaiModel:ai.openaiModel,openaiBaseUrl:ai.openaiBaseUrl,
+ return {autoEnabled:AUTO_REPLY_ENABLED,aiProvider:ai.provider,gemini:ai.geminiApiKey,geminiModel:ai.geminiModel,gigachatKey:ai.gigachatAuthKey,gigachatModel:ai.gigachatModel,gigachatScope:ai.gigachatScope,openaiKey:ai.openaiApiKey,openaiModel:ai.openaiModel,openaiBaseUrl:ai.openaiBaseUrl,
   telegramApiId:t.apiId,telegramApiHash:t.apiHash,telegramSession:t.session,
   vkGroupId:v.groupId,vkAccessToken:v.accessToken,vkCallbackSecret:v.callbackSecret,vkConfirmationToken:v.confirmationToken,vkApiVersion:v.apiVersion,
   whatsappAccessToken:w.accessToken,whatsappPhoneNumberId:w.phoneNumberId,whatsappVerifyToken:w.verifyToken,whatsappAppSecret:w.appSecret,whatsappApiVersion:w.apiVersion,
@@ -150,4 +153,4 @@ function changedCategories(before,after){
  for(const id of CHANNELS){if(JSON.stringify({...before.channels[id],...Object.fromEntries(channelSecretFields[id].map(field=>[field,'']))})!==JSON.stringify({...after.channels[id],...Object.fromEntries(channelSecretFields[id].map(field=>[field,'']))})||channelSecretFields[id].some(field=>before.channels[id][field]!==after.channels[id][field]))result.push(id);}
  return result;
 }
-module.exports={CHANNELS,SECRET_PATHS,keyFromEnv,encrypt,decrypt,blank,complete,aiReady,fromEnvironment,mergeInput,publicSettings,toRuntimeConfig,changedCategories};
+module.exports={CHANNELS,SECRET_PATHS,AUTO_REPLY_ENABLED,keyFromEnv,encrypt,decrypt,blank,complete,aiReady,fromEnvironment,mergeInput,publicSettings,toRuntimeConfig,changedCategories};

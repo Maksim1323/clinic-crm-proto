@@ -52,7 +52,7 @@ test('Автозаполнение до и во время передачи, в�
   await incoming('Позовите администратора',124);await wait(async()=>(await chat(124)).mode==='waiting');assert.equal((await chat(124)).patient,null,'отдельный чат — отдельная карточка');
 });
 
-test('Ответы на вопрос могут прийти двумя сообщениями; без автоответов карточка не заполняется',async t=>{
+test('После AI_AUTO_REPLY=false сохраняются автоответ и заполнение карточки',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-parts-')),sent=[];
   const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890';
   const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
@@ -67,7 +67,7 @@ test('Ответы на вопрос могут прийти двумя сооб
   await incoming('Иван');await wait(async()=>(await chat()).patient?.name==='Иван');
   await incoming('+7 999 123-45-67');await wait(async()=>(await chat()).patient?.phone==='+7 999 123-45-67');
   await new Promise(r=>app.close(r));app=createServer({env:{...env,AI_AUTO_REPLY:'false'},fetch:mock,dataFile:file});await new Promise(r=>app.listen(0,'127.0.0.1',r));root='http://127.0.0.1:'+app.address().port;
-  await incoming('Меня зовут Ирина',124);assert.equal((await chat(124)).patient,null);
+  await incoming('Меня зовут Ирина',124);await wait(async()=>(await chat(124)).patient?.name==='Ирина');assert.equal((await chat(124)).patientSources.name.source,'telegram');
 });
 
 test('Ответ, пришедший во время отправки вопроса, не включает устаревшее ожидание контактов',async t=>{

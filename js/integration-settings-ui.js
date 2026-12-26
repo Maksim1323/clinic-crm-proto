@@ -38,7 +38,7 @@
   }
  }
  function makeAiDraft(ai){
-  return {provider:ai.provider,autoReplyEnabled:!!ai.autoReplyEnabled,
+  return {provider:ai.provider,
    geminiApiKey:'',geminiApiKeyConfigured:!!ai.geminiApiKeyConfigured,geminiModel:ai.geminiModel||'gemini-2.5-flash',
    gigachatAuthKey:'',gigachatAuthKeyConfigured:!!ai.gigachatAuthKeyConfigured,gigachatModel:ai.gigachatModel||'GigaChat',gigachatScope:ai.gigachatScope||'GIGACHAT_API_PERS',
    openaiApiKey:'',openaiApiKeyConfigured:!!ai.openaiApiKeyConfigured,openaiModel:ai.openaiModel||'',openaiBaseUrl:ai.openaiBaseUrl||'https://api.openai.com/v1'};
@@ -48,7 +48,6 @@
   const provider=aiProviders[aiDraft.provider];if(!provider)return;
   aiDraft[provider.secretField]=el('integration-ai-key').value;
   aiDraft[provider.modelField]=el('integration-ai-model').value;
-  aiDraft.autoReplyEnabled=el('integration-ai-auto').checked;
   if(aiDraft.provider==='gigachat')aiDraft.gigachatScope=el('integration-giga-scope').value;
   if(aiDraft.provider==='openai')aiDraft.openaiBaseUrl=el('integration-openai-url').value;
  }
@@ -71,7 +70,7 @@
  }
  function fill(data){
   saved=data;version=data.version;clearSecrets.clear();
-  aiDraft=makeAiDraft(data.ai);el('integration-ai-provider').value=aiDraft.provider;el('integration-ai-auto').checked=aiDraft.autoReplyEnabled;renderAiProvider(aiDraft.provider);
+  aiDraft=makeAiDraft(data.ai);el('integration-ai-provider').value=aiDraft.provider;renderAiProvider(aiDraft.provider);
   const c=data.channels;
   el('integration-telegram-enabled').checked=c.telegram.enabled;el('integration-telegram-id').value=c.telegram.apiId;
   el('integration-vk-enabled').checked=c.vk.enabled;el('integration-vk-group').value=c.vk.groupId;el('integration-vk-version').value=c.vk.apiVersion;
@@ -86,7 +85,7 @@
  }
  function inputSettings(){
   captureAiProvider();
-  const ai={provider:aiDraft.provider,autoReplyEnabled:el('integration-ai-auto').checked,
+  const ai={provider:aiDraft.provider,
    geminiApiKey:aiDraft.geminiApiKey,geminiModel:aiDraft.geminiModel,
    gigachatAuthKey:aiDraft.gigachatAuthKey,gigachatModel:aiDraft.gigachatModel,gigachatScope:aiDraft.gigachatScope,
    openaiApiKey:aiDraft.openaiApiKey,openaiModel:aiDraft.openaiModel,openaiBaseUrl:aiDraft.openaiBaseUrl};

@@ -5,10 +5,10 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createServer}=require('./test-server.cjs');
 
-async function harness(t,mockOverride) {
+async function harness(t,mockOverride,{aiConfigured=true,autoReply='false'}={}) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-waiting-'));
   const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890',sent=[],prompts=[],histories=[];
-  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,AI_PROVIDER:'gigachat',GIGACHAT_AUTH_KEY:'fake',AI_AUTO_REPLY:'true'};
+  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,AI_PROVIDER:'gigachat',...(aiConfigured?{GIGACHAT_AUTH_KEY:'fake'}:{}),AI_AUTO_REPLY:autoReply};
   const mock=async(url,opts)=>{
     if(mockOverride){const value=await mockOverride(url,opts);if(value!==undefined)return value;}
     if(url.includes('/oauth'))return {ok:true,json:async()=>({access_token:'token',expires_at:Date.now()+1800000})};
@@ -29,13 +29,14 @@ async function harness(t,mockOverride) {
   let n=10;
   async function incoming(text,chat=123){const id=n++;const r=await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:chat,type:'private'},text}})});assert.equal(r.status,200);}
   async function chat(id=123){return await (await fetch(root+'/api/telegram/conversations/'+id,{headers})).json();}
+  async function channelStatus(){return await (await fetch(root+'/api/channels',{headers})).json();}
   async function take(id=123){return fetch(root+'/api/telegram/conversations/'+id+'/take',{method:'POST',headers,body:'{}'});}
   async function wait(cond){for(let i=0;i<300;i++){if(await cond())return;await new Promise(r=>setTimeout(r,5));}assert.fail('не дождались состояния');}
-  return {sent,prompts,histories,incoming,chat,take,wait};
+  return {sent,prompts,histories,incoming,chat,channelStatus,take,wait};
 }
 
 test('После передачи ИИ отвечает, пока сотрудник не взял диалог',async t=>{
-  const h=await harness(t);await h.incoming('Позовите администратора');await h.wait(()=>h.sent.length===1);
+  const h=await harness(t);assert.equal((await h.channelStatus()).aiAutoReplyEnabled,true,'AI_AUTO_REPLY=false does not disable the code path');await h.incoming('Позовите администратора');await h.wait(()=>h.sent.length===1);
   let chat=await h.chat();assert.equal(chat.mode,'waiting');assert.equal(chat.waitingAiActive,true);
   await h.incoming('Позовите администратора, когда он ответит?');await h.wait(()=>h.sent.length===2);
   assert.match(h.sent[1].text,/Точное время мне неизвестно/);assert.match(h.sent[1].text,/\?/);assert.match(h.prompts[0],/УЖЕ передан сотруднику/);assert.match(h.prompts[0],/КАЖДОЕ новое текстовое сообщение/);assert.match(h.prompts[0],/уточняющий или открытый вопрос/);
@@ -46,6 +47,15 @@ test('После передачи ИИ отвечает, пока сотрудн
   chat=await h.chat();assert.match(chat.handoff.reason,/Срочное сообщение/);assert.match(chat.handoff.summary,/трудно дышать/);
   const response=await h.take();assert.equal(response.status,200);assert.equal((await h.chat()).mode,'assigned');
   await h.incoming('Есть ли ответ?');await new Promise(r=>setTimeout(r,40));assert.equal(h.sent.length,5,'после принятия бот молчит');
+});
+
+test('Без настроенного ИИ обычные автоответы не отправляются, но срочное безопасное сообщение сохраняется',async t=>{
+  const h=await harness(t,undefined,{aiConfigured:false});
+  await h.incoming('Здравствуйте, подскажите, пожалуйста');await h.wait(async()=>(await h.chat()).mode==='waiting');
+  assert.equal(h.sent.length,0);assert.equal(h.prompts.length,0);let chat=await h.chat();assert.equal(chat.waitingAiActive,false);assert.match(chat.handoff.reason,/GIGACHAT_AUTH_KEY|ИИ не настроен/i);
+  assert.equal((await h.channelStatus()).aiAutoReplyEnabled,true);
+  await h.incoming('Мне трудно дышать',124);await h.wait(()=>h.sent.length===1);
+  assert.match(h.sent[0].text,/экстренную службу/);assert.equal(h.prompts.length,0,'срочный ответ фиксированный и не генерируется моделью');
 });
 
 test('Сотрудник может принять диалог во время генерации, ответ ИИ не уйдёт',async t=>{

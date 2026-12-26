@@ -4,10 +4,10 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
 const {createServer}=require('./test-server.cjs');
-test('Telegram, Gemini и ручное подтверждение: серверный сценарий',async t=>{
+test('Telegram и ручное подтверждение: серверный сценарий',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-test-')), dataFile=path.join(dir,'data.json');
   const admin='test-admin-token-with-more-than-24-chars', secret='test_webhook_secret_1234567890', calls=[];
-  const env={ADMIN_TOKEN:admin,TELEGRAM_BOT_TOKEN:'test-telegram-token',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'test-gemini-key'};
+  const env={ADMIN_TOKEN:admin,TELEGRAM_BOT_TOKEN:'test-telegram-token',TELEGRAM_WEBHOOK_SECRET:secret};
   const mockFetch=async (url,opt)=>{calls.push({url,body:JSON.parse(opt.body)});if(url.includes('generateContent'))return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:'Тестовый черновик'}]}}]})};if(url.includes('sendMessage'))return {ok:true,json:async()=>({ok:true,result:{message_id:100}})};return {ok:true,json:async()=>({ok:true})};};
   const server=createServer({env,fetch:mockFetch,dataFile});await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
   t.after(()=>{server.close();fs.rmSync(dir,{recursive:true,force:true});});

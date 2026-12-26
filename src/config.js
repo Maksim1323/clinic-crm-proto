@@ -39,7 +39,8 @@ function readConfig(env, dataFile) {
     openaiKey: env.OPENAI_API_KEY || '',
     openaiModel: env.OPENAI_MODEL || '',
     openaiBaseUrl: env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-    autoEnabled: env.AI_AUTO_REPLY === 'true'
+    // Patient auto-reply is a fixed code policy, not an environment toggle.
+    autoEnabled: true
   };
 }
 module.exports = { readConfig };
