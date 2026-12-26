@@ -52,7 +52,7 @@ test('Telegram: уточнение в существующем чате; пер�
   await incoming(126,'хочу записаться на чистку завтра');await new Promise(r=>setTimeout(r,30));assert.equal(sentTo(126).length,0);assert.equal((await chat(126)).mode,'waiting');
   await incoming(127,'хочу записаться');await new Promise(r=>setTimeout(r,30));assert.equal(sentTo(127).length,0);await incoming(127,'болит зуб');await wait(()=>sentTo(127).length===1);assert.match((await chat(127)).handoff.reason,/Медицинский/);
   await incoming(128,'сколько стоит?');await new Promise(r=>setTimeout(r,30));assert.equal(sentTo(128).length,0);await incoming(128,'позовите администратора');await wait(()=>sentTo(128).length===1);assert.match((await chat(128)).handoff.reason,/сотрудника/);
-  assert.equal(aiCalls,2,'только нейтральные приветствия обращались к модели; шаблонный приём не требует ИИ');
+  assert.equal(aiCalls,4,'ИИ отвечает на нейтральные приветствия и новые сообщения в ожидании сотрудника; сценарий первичного уточнения остаётся шаблонным');
 });
 
 test('Новый запрос записи отменяет устаревший ответ генерации',async t=>{

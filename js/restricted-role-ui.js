@@ -37,7 +37,7 @@
  }
  async function chat(){
   if(!selected)return;const id=selected,ticket=epoch,data=await window.crmApi('/api/telegram/conversations/'+encodeURIComponent(id));if(ticket!==epoch||!root||selected!==id)return;
-  box('chat-title').textContent=data.name||'Диалог';box('chat-status').textContent=data.handoff?.reason||({ai:'ИИ отвечает',waiting:'Ожидает сотрудника',assigned:'В работе сотрудника'}[data.mode]||'');const feed=box('messages');feed.replaceChildren();
+  box('chat-title').textContent=data.name||'Диалог';const modeLabel=data.mode==='waiting'?(data.waitingAiActive?'Нужен человек · ИИ отвечает до взятия в работу':'Нужен человек'):{ai:'ИИ отвечает',assigned:'В работе сотрудника'}[data.mode]||'';box('chat-status').textContent=[modeLabel,data.handoff?.reason].filter(Boolean).join(' · ');const feed=box('messages');feed.replaceChildren();
   for(const m of data.messages){const p=node('p',m.direction==='in'?'restricted-in':'restricted-out');p.textContent=m.text;feed.append(p);}
  }
  async function chats(){

@@ -265,7 +265,7 @@ function createServer(options={}) {
     if(c.mode==='waiting'&&reason){waitingIssue(c,reason);if(custom)autoAssign(state,c,custom.assigneeUserId);}
     if(c.mode==='waiting'&&autoEnabled&&channelConfigured(channel)&&!c.waitingPaused){
       state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind==='waiting_reply'&&!j.urgent).forEach(j=>j.stage='done');
-      state.jobs.push({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'waiting_reply',reply:!hasText?'Вложение передано сотруднику. Содержимое не обработано; откройте сообщение во внешнем канале.':safetyReply(text,reason),urgent:emergency(text),settingsVersion:settings.version,stage:'queued'});
+      state.jobs.push({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'waiting_reply',reply:!hasText?'Вложение передано сотруднику. Содержимое не обработано; откройте сообщение во внешнем канале.':emergency(text)?safetyReply(text,reason):'',urgent:emergency(text),settingsVersion:settings.version,stage:'queued'});
     }
     if(c.mode==='ai'){
       if(newLeadFollowUp)transfer(state,c,reason||'Новое обращение о записи или стоимости — требуется проверка сотрудника',undefined,true,custom?.assigneeUserId);
