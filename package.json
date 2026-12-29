@@ -5,7 +5,11 @@
   "description": "Прототип CRM с многоканальным inbox и ответами сотрудников",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test tests/*.test.cjs",
+    "test": "node scripts/test-suites.cjs full",
+    "test:unit": "node scripts/test-suites.cjs unit",
+    "check:syntax": "node scripts/check-syntax.cjs",
+    "test:providers": "node scripts/test-suites.cjs providers",
+    "test:integration": "node scripts/test-suites.cjs integration",
     "test:api": "node --test tests/server.test.cjs",
     "check:storage": "node scripts/check-storage.js",
     "test:ui": "node --test tests/journey.test.cjs",

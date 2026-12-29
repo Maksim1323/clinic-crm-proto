@@ -47,6 +47,7 @@ docs/                       Архитектура, запуск и тестир
 - [План полномочий, паролей и безопасного переключения](docs/roles-management-work-plan.md)
 - [Уточнённый план: функции сотрудников и подключение расписания МИС](docs/staff-workflow-plan.md)
 - [Внешнее демо-расписание Dental Plan: CRUD, доступ и ограничения](docs/external-demo-schedule.md)
+- [Проверка тестов и prerequisites PostgreSQL](docs/test-suites.md)
 - [Резервное копирование и тренировочное восстановление](docs/backup-recovery.md)
 
 ## Важно
