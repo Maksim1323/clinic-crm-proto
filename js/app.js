@@ -73,6 +73,11 @@ const STAGES = [
       email: { icon: '📧', label: 'Сайт · Форма' },
       mis:   { icon: '✔️', label: 'МИС' }
     };
+    const CHANNEL_ICON_ALLOWLIST=new Set(Object.values(CHANNEL_META).map(item=>item.icon));
+    const PERSON_ICON_ALLOWLIST=new Set(['👤','👨','👩']);
+    const HISTORY_ICON_ALLOWLIST=new Set(['📝','📋','✏️','🔄','📞','✈️','🌐','📧','✔️','👤','✅','🚩']);
+    function allowedIcon(value,allowlist,fallback){return typeof value==='string'&&allowlist.has(value)?value:fallback;}
+    function textElement(tag,className,value){const node=document.createElement(tag);if(className)node.className=className;node.textContent=String(value??'');return node;}
 
     let patientModalMode = 'edit';
 
@@ -152,7 +157,7 @@ const STAGES = [
       p.assigneeUserId=document.getElementById('pf-assignee-user').value;
       if(window.crmUser?.role==='administrator'){delete p.plan;delete p.bonuses;}
       p.history.unshift({type:'system',icon:creating?'📋':'✏️',title:creating?'Карточка создана':'Карточка обновлена',date:nowLabel(),body:creating?'Пациент добавлен в CRM':'Данные пациента изменены'});
-      if(creating&&p.note)p.history.unshift({type:'note',icon:'📝',title:'Заметка',date:nowLabel(),body:escapeHtml(p.note)});
+      if(creating&&p.note)p.history.unshift({type:'note',icon:'📝',title:'Заметка',date:nowLabel(),body:p.note});
       const seq=patientModalSeq,startedRevision=manualRevision;patientSaving=true;document.getElementById('patient-save-button').disabled=true;showManualError('patient-save-error','');
       try{const values=readLocalVisibility();if(window.crmUser?.role==='administrator'){delete values.plan;delete values.bonuses;}const result=await window.crmApi('/api/manual/patients/'+id,'PUT',{record:p,expectedVersion:patientEditVersion,acknowledgedDuplicates,personalVisibility:{all:document.getElementById('pf-apply-all').checked,values}});if(!result.personalVisibilityApplied){showManualError('patient-save-error','Карточка сохранена, но настройки отображения не применены. Дождитесь окончания обновления сайта и откройте карточку заново.');await window.crmRefreshManual();return;}window.crmUpdateUser(result.user);await window.crmRefreshManual();if(seq!==patientModalSeq||startedRevision!==manualRevision)return;await window.crmSaved(triggerButton);if(seq!==patientModalSeq||!manualReady)return;closePatientModal();showView('comms');selectPatient(id);toast('Карточка сохранена');}
       catch(e){if(e.message!=='session_changed'){showManualError('patient-save-error',e.message);if(e.code==='possible_duplicate'){const phoneAtReview=phone;window.crmShowDuplicates('patient-duplicates',e.details.matches,(ids,button)=>{if(document.getElementById('pf-phone').value.trim()!==phoneAtReview){showManualError('patient-save-error','Телефон изменён. Проверьте совпадения заново.');document.getElementById('patient-duplicates').replaceChildren();return;}savePatientCard(ids,button);});}}}
@@ -161,15 +166,9 @@ const STAGES = [
 
     async function savePatientNote() {
       if(!requireManual())return;const input=document.getElementById('msg-input'),p=DB.patients[currentPatientId],text=input.value.trim();if(!p||!text)return;
-      const next={...p,history:[{type:'note',icon:'📝',title:'Внутренняя заметка · пациенту не отправлено',date:nowLabel(),body:escapeHtml(text)},...p.history],preview:'Заметка: '+text.slice(0,40),unread:0};
+      const next={...p,history:[{type:'note',icon:'📝',title:'Внутренняя заметка · пациенту не отправлено',date:nowLabel(),body:text},...p.history],preview:'Заметка: '+text.slice(0,40),unread:0};
       try{await window.crmApi('/api/manual/patients/'+p.id,'PUT',{record:next,expectedVersion:p.version});if(input.value.trim()===text)input.value='';window.crmUiState?.capture();await window.crmRefreshManual();toast('Внутренняя заметка сохранена; пациенту ничего не отправлено');}catch(e){if(e.message!=='session_changed')toast(e.message);}
     }
-
-    function escapeHtml(s) {
-      return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    }
-
-
 
     function nowLabel() {
       const d = new Date();
@@ -183,11 +182,14 @@ const STAGES = [
       const p = DB.patients[currentPatientId];
       if (pendingStage == null) pendingStage = p.stageNum;
       const box = document.getElementById('stage-options');
-      box.innerHTML = STAGES.map(s => `
-        <div class="stage-option ${s.num === pendingStage ? 'selected' : ''}" onclick="pendingStage=${s.num}; openStageModal()">
-          <div class="font-medium text-[14px] text-slate-800">${s.label}</div>
-        </div>
-      `).join('');
+      box.replaceChildren();
+      for(const stage of STAGES){
+        const option=document.createElement('div');
+        option.className='stage-option'+(stage.num===pendingStage?' selected':'');
+        option.append(textElement('div','font-medium text-[14px] text-slate-800',stage.label));
+        option.addEventListener('click',()=>{pendingStage=stage.num;openStageModal();});
+        box.append(option);
+      }
       document.getElementById('stage-modal').classList.add('open');
     }
 
@@ -204,28 +206,28 @@ const STAGES = [
       document.getElementById('inbox-count').textContent = String(DB.inboxOrder.length + (Number.isFinite(telegramCount) ? telegramCount : 0));
     }
     function renderInbox() {
-      const list = document.getElementById('inbox-list');
-      list.innerHTML = '';
-      if (window.renderTelegramInboxItems) window.renderTelegramInboxItems(list);
-      DB.inboxOrder.forEach(id => {
-        const p = DB.patients[id];
-        const el = document.createElement('div');
-        el.className = 'sidebar-item px-4 py-3.5' + (id === currentPatientId && !(window.tgHasSelectedChat && window.tgHasSelectedChat()) ? ' active' : '');
-        el.onclick = () => selectPatient(id);
-        const title = p.channelIcon === '📞' ? p.phone : p.name;
-        el.innerHTML = `
-          <div class="sidebar-item-row">
-            <div class="ch-icon">${p.channelIcon}</div>
-            <div class="ch-body">
-              <div class="ch-top">
-                <span class="ch-name">${title}</span>
-                ${p.unread ? `<span class="unread">${p.unread}</span>` : `<span class="ch-time">${p.timeLabel}</span>`}
-              </div>
-              <div class="ch-preview">Карточка · ${p.preview}</div>
-            </div>
-          </div>`;
-        list.appendChild(el);
-      });
+      const list=document.getElementById('inbox-list');
+      if(!list)return;
+      list.replaceChildren();
+      if(window.renderTelegramInboxItems)window.renderTelegramInboxItems(list);
+      for(const id of DB.inboxOrder){
+        const patient=DB.patients[id];
+        if(!patient)continue;
+        const item=document.createElement('div');
+        item.className='sidebar-item px-4 py-3.5'+(id===currentPatientId&&!(window.tgHasSelectedChat&&window.tgHasSelectedChat())?' active':'');
+        item.addEventListener('click',()=>selectPatient(id));
+
+        const row=document.createElement('div');row.className='sidebar-item-row';
+        const icon=textElement('div','ch-icon',allowedIcon(patient.channelIcon,CHANNEL_ICON_ALLOWLIST,'👤'));
+        const body=document.createElement('div');body.className='ch-body';
+        const top=document.createElement('div');top.className='ch-top';
+        const title=patient.channelIcon==='📞'?patient.phone:patient.name;
+        top.append(textElement('span','ch-name',title));
+        if(Number(patient.unread)>0)top.append(textElement('span','unread',patient.unread));
+        else top.append(textElement('span','ch-time',patient.timeLabel));
+        body.append(top,textElement('div','ch-preview','Карточка · '+String(patient.preview??'')));
+        row.append(icon,body);item.append(row);list.append(item);
+      }
       updateInboxCount();
     }
 
@@ -238,7 +240,7 @@ const STAGES = [
       document.getElementById('demo-patient-col').style.display='';
       const stage = STAGES.find(s => s.num === p.stageNum);
 
-      document.getElementById('p-emoji').textContent = p.emoji;
+      document.getElementById('p-emoji').textContent = allowedIcon(p.emoji,PERSON_ICON_ALLOWLIST,'👤');
       document.getElementById('p-name').textContent = p.name;
       document.getElementById('p-age').textContent = p.age;
       document.getElementById('p-admin').textContent = p.admin;
@@ -256,27 +258,26 @@ const STAGES = [
         statusEl.textContent = 'не в клинике';
       }
 
-      document.getElementById('p-name').style.display=localFieldVisible(p,'name')?'':'none';document.getElementById('p-emoji').textContent=localFieldVisible(p,'name')?p.emoji:'👤';
+      document.getElementById('p-name').style.display=localFieldVisible(p,'name')?'':'none';document.getElementById('p-emoji').textContent=localFieldVisible(p,'name')?allowedIcon(p.emoji,PERSON_ICON_ALLOWLIST,'👤'):'👤';
       document.getElementById('p-age').style.display=localFieldVisible(p,'age')?'':'none';document.getElementById('p-status-badge').style.display=localFieldVisible(p,'inclinic')?'':'none';document.getElementById('p-admin-wrap').style.display=localFieldVisible(p,'admin')?'':'none';document.getElementById('p-doctor-wrap').style.display=localFieldVisible(p,'doctor')?'':'none';document.querySelector('#patient-header .patient-stage').style.display=localFieldVisible(p,'stage')?'':'none';
-      const badges = document.getElementById('p-badges');
-      let bhtml = '';
-      if (p.noSpam && localFieldVisible(p,'nospam')) bhtml += '<div class="flag-pulse badge rose">🚩 Отказ от рассылок</div>';
-      if (p.bonuses > 0 && localFieldVisible(p,'bonuses')) bhtml += `<div class="badge amber">💰 ${p.bonuses.toLocaleString('ru-RU')} ₽</div>`;
-      if (p.nps != null && localFieldVisible(p,'nps')) bhtml += `<div class="badge sky">⭐ NPS ${p.nps}</div>`;
-      badges.innerHTML = bhtml || '<span style="font-size:12px;color:#cbd5e1">нет меток</span>';
+      const badges=document.getElementById('p-badges');badges.replaceChildren();
+      if(p.noSpam&&localFieldVisible(p,'nospam'))badges.append(textElement('div','flag-pulse badge rose','🚩 Отказ от рассылок'));
+      if(Number.isFinite(p.bonuses)&&p.bonuses>0&&localFieldVisible(p,'bonuses'))badges.append(textElement('div','badge amber','💰 '+p.bonuses.toLocaleString('ru-RU')+' ₽'));
+      if(Number.isFinite(p.nps)&&localFieldVisible(p,'nps'))badges.append(textElement('div','badge sky','⭐ NPS '+p.nps));
+      if(!badges.childElementCount){const empty=textElement('span','','нет меток');empty.style.fontSize='12px';empty.style.color='#cbd5e1';badges.append(empty);}
 
-      const feed = document.getElementById('history-feed');
-      document.getElementById('history-count').textContent = p.history.length + ' событий';
-      feed.innerHTML = p.history.map(h => `
-        <div class="hist-item">
-          <div class="hist-top">
-            <span class="hist-icon">${escapeHtml(String(h.icon||""))}</span>
-            <span class="hist-title">${escapeHtml(String(h.title||""))}</span>
-            <span class="hist-date">${escapeHtml(String(h.date||""))}</span>
-          </div>
-          <div class="hist-body" style="white-space:pre-wrap">${escapeHtml(historyText(h.body))}</div>
-        </div>
-      `).join('');
+      const feed=document.getElementById('history-feed'),history=Array.isArray(p.history)?p.history:[];
+      document.getElementById('history-count').textContent=history.length+' событий';feed.replaceChildren();
+      for(const entry of history){
+        const item=entry&&typeof entry==='object'?entry:{};
+        const row=document.createElement('div');row.className='hist-item';
+        const top=document.createElement('div');top.className='hist-top';
+        top.append(textElement('span','hist-icon',allowedIcon(item.icon,HISTORY_ICON_ALLOWLIST,'•')));
+        top.append(textElement('span','hist-title',item.title));
+        top.append(textElement('span','hist-date',item.date));
+        const content=textElement('div','hist-body',historyText(item.body));content.style.whiteSpace='pre-wrap';
+        row.append(top,content);feed.append(row);
+      }
 
       // Profile card (design)
       renderProfileCard(p);renderPatientRelations(p.id);
@@ -284,7 +285,20 @@ const STAGES = [
       if (showToast) toast('Карточка: ' + p.name);
     }
 
-    function historyText(html){const parsed=new DOMParser().parseFromString(String(html||''),'text/html');parsed.querySelectorAll('script,style,iframe,object,svg,math').forEach(n=>n.remove());parsed.querySelectorAll('br').forEach(n=>n.replaceWith('\n'));parsed.querySelectorAll('div,p').forEach(n=>n.append('\n'));return (parsed.body.textContent||'').trim();}
+    function historyText(value){
+      const source=String(value??'');
+      const text=source
+        .replace(/<(script|style|iframe|object|svg|math)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'')
+        .replace(/<br\s*\/?\s*>/gi,'\n')
+        .replace(/<\/(?:div|p|li|tr|h[1-6])\s*>/gi,'\n')
+        .replace(/<[^>]*>/g,'');
+      return text.replace(/&(#(?:x[\da-f]{1,6}|\d{1,7})|amp|lt|gt|quot|apos|nbsp);/gi,(match,entity)=>{
+        const named={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:'\u00a0'};
+        if(Object.hasOwn(named,entity.toLowerCase()))return named[entity.toLowerCase()];
+        const numeric=entity[1].toLowerCase()==='x'?Number.parseInt(entity.slice(2),16):Number.parseInt(entity.slice(1),10);
+        return Number.isInteger(numeric)&&numeric>0&&numeric<=0x10ffff&&!(numeric>=0xd800&&numeric<=0xdfff)?String.fromCodePoint(numeric):'\uFFFD';
+      }).trim();
+    }
     function initials(name) {
       const parts = (name || '').trim().split(/\s+/).filter(Boolean);
       if (!parts.length) return '?';
@@ -302,16 +316,12 @@ const STAGES = [
       const since = p.createdAt || '';
       document.getElementById('pr-since').textContent = since ? 'Пациент с ' + since : 'Дата создания не указана';
 
-      const tags = document.getElementById('pr-tags');
-      const ageTag = !p.age || !/\d+/.test(p.age) ? 'Возраст не указан' : (parseInt(p.age) < 18 ? 'Ребёнок' : 'Взрослый');
-      let tagHtml = localFieldVisible(p,'age') ? '<span class="tag muted">' + ageTag + '</span>' : '';
-      if (p.plan && localFieldVisible(p,'plan')) {
-        const short = p.plan.split('·')[0].trim().slice(0, 24);
-        tagHtml += '<span class="tag">' + escapeHtml(short) + '</span>';
-      } else if (p.stageNum === 1 && localFieldVisible(p,'stage')) {
-        tagHtml += '<span class="tag">Первичный</span>';
-      }
-      tags.innerHTML = tagHtml;
+      const tags=document.getElementById('pr-tags');tags.replaceChildren();
+      const ageTag=!p.age||!/\d+/.test(String(p.age))?'Возраст не указан':(parseInt(p.age,10)<18?'Ребёнок':'Взрослый');
+      if(localFieldVisible(p,'age'))tags.append(textElement('span','tag muted',ageTag));
+      if(typeof p.plan==='string'&&p.plan&&localFieldVisible(p,'plan')){
+        const short=p.plan.split('·')[0].trim().slice(0,24);tags.append(textElement('span','tag',short));
+      }else if(p.stageNum===1&&localFieldVisible(p,'stage'))tags.append(textElement('span','tag','Первичный'));
 
       const spam = document.getElementById('pr-spam');
       spam.style.display = p.noSpam && localFieldVisible(p,'nospam') ? 'flex' : 'none';
@@ -348,41 +358,46 @@ const STAGES = [
     function selectPatient(id) { closePatientModal();if (window.tgShowDemo) window.tgShowDemo(); renderPatient(id); }
 
     function renderKanban() {
-      const byStage = { 1: [], 2: [], 3: [], 4: [], 5: [] };
-      Object.values(DB.patients).forEach(p => {
-        if (byStage[p.stageNum]) byStage[p.stageNum].push(p);
-      });
-      const headBg = {
-        1: '#f0f9ff', 2: '#eef2ff', 3: '#f5f3ff', 4: '#ecfdf5', 5: '#fffbeb'
-      };
-      const board = document.getElementById('kanban-board');
-      if (!board) return;
-      board.innerHTML = STAGES.map(s => {
-        const cards = (byStage[s.num] || []).map(p => `
-          <div class="kanban-card" draggable="true"
-               data-id="${p.id}" data-stage="${s.num}"
-               ondragstart="kanbanDragStart(event)"
-               ondragend="kanbanDragEnd(event)"
-               onclick="if(!window._kanbanDragged){showView('comms');selectPatient('${p.id}')}">
-            <div style="font-size:13px;font-weight:500">${escapeHtml(String(p.name || ""))}</div>
-            <div style="font-size:11px;color:#94a3b8;margin-top:4px">${escapeHtml(String(p.channelLabel || ""))}</div>
-            <div style="font-size:11px;color:#64748b;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(String(p.preview || ""))}</div>
-            ${p.noSpam ? '<div style="margin-top:6px"><span class="badge rose">🚩</span></div>' : ''}
-            <div class="move-btns" onclick="event.stopPropagation()">
-              <button type="button" ${s.num <= 1 ? 'disabled' : ''} onclick="movePatientStage('${p.id}', ${s.num - 1})" title="На этап назад">←</button>
-              <button type="button" ${s.num >= 5 ? 'disabled' : ''} onclick="movePatientStage('${p.id}', ${s.num + 1})" title="На этап вперёд">→</button>
-            </div>
-          </div>`).join('');
-        return `<div class="kanban-col" data-stage="${s.num}"
-          style="flex:0 0 240px;width:240px;min-width:240px;display:flex;flex-direction:column;background:#fff;border-radius:16px;border:1px solid #e2e8f0;overflow:hidden;height:100%"
-          ondragover="kanbanDragOver(event)" ondragleave="kanbanDragLeave(event)" ondrop="kanbanDrop(event)">
-          <div class="kanban-col-head" style="background:${headBg[s.num]};padding:12px 16px;border-bottom:1px solid #f1f5f9;display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600">
-            <span>${s.label}</span>
-            <span class="badge">${(byStage[s.num]||[]).length}</span>
-          </div>
-          <div class="kanban-col-body" style="flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px">${cards || '<div style="font-size:12px;color:#cbd5e1;text-align:center;padding:24px 0">перетащите карточку</div>'}</div>
-        </div>`;
-      }).join('');
+      const byStage=new Map(STAGES.map(stage=>[stage.num,[]]));
+      for(const patient of Object.values(DB.patients))if(byStage.has(patient.stageNum))byStage.get(patient.stageNum).push(patient);
+      const headBg={1:'#f0f9ff',2:'#eef2ff',3:'#f5f3ff',4:'#ecfdf5',5:'#fffbeb'};
+      const board=document.getElementById('kanban-board');if(!board)return;board.replaceChildren();
+
+      for(const stage of STAGES){
+        const patients=byStage.get(stage.num)||[];
+        const column=document.createElement('div');column.className='kanban-col';column.dataset.stage=String(stage.num);
+        Object.assign(column.style,{flex:'0 0 240px',width:'240px',minWidth:'240px',display:'flex',flexDirection:'column',background:'#fff',borderRadius:'16px',border:'1px solid #e2e8f0',overflow:'hidden',height:'100%'});
+        column.addEventListener('dragover',kanbanDragOver);column.addEventListener('dragleave',kanbanDragLeave);column.addEventListener('drop',kanbanDrop);
+
+        const header=document.createElement('div');header.className='kanban-col-head';
+        Object.assign(header.style,{background:headBg[stage.num],padding:'12px 16px',borderBottom:'1px solid #f1f5f9',display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:'13px',fontWeight:'600'});
+        header.append(textElement('span','',stage.label),textElement('span','badge',patients.length));
+        const body=document.createElement('div');body.className='kanban-col-body';
+        Object.assign(body.style,{flex:'1',overflowY:'auto',padding:'10px',display:'flex',flexDirection:'column',gap:'8px'});
+
+        if(!patients.length){
+          const empty=textElement('div','','перетащите карточку');
+          Object.assign(empty.style,{fontSize:'12px',color:'#cbd5e1',textAlign:'center',padding:'24px 0'});body.append(empty);
+        }
+        for(const patient of patients){
+          const card=document.createElement('div');card.className='kanban-card';card.draggable=true;
+          card.dataset.id=String(patient.id??'');card.dataset.stage=String(stage.num);
+          card.addEventListener('dragstart',kanbanDragStart);card.addEventListener('dragend',kanbanDragEnd);
+          card.addEventListener('click',()=>{if(!window._kanbanDragged){showView('comms');selectPatient(patient.id);}});
+          const name=textElement('div','',patient.name);Object.assign(name.style,{fontSize:'13px',fontWeight:'500'});
+          const channel=textElement('div','',patient.channelLabel);Object.assign(channel.style,{fontSize:'11px',color:'#94a3b8',marginTop:'4px'});
+          const preview=textElement('div','',patient.preview);Object.assign(preview.style,{fontSize:'11px',color:'#64748b',marginTop:'4px',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'});
+          card.append(name,channel,preview);
+          if(patient.noSpam){const flag=document.createElement('div');flag.style.marginTop='6px';flag.append(textElement('span','badge rose','🚩'));card.append(flag);}
+          const controls=document.createElement('div');controls.className='move-btns';
+          for(const [label,nextStage,title,disabled] of [['←',stage.num-1,'На этап назад',stage.num<=1],['→',stage.num+1,'На этап вперёд',stage.num>=5]]){
+            const button=document.createElement('button');button.type='button';button.textContent=label;button.title=title;button.disabled=disabled;
+            button.addEventListener('click',event=>{event.stopPropagation();void movePatientStage(patient.id,nextStage);});controls.append(button);
+          }
+          card.append(controls);body.append(card);
+        }
+        column.append(header,body);board.append(column);
+      }
     }
 
     let _dragPatientId = null;
@@ -456,29 +471,30 @@ const STAGES = [
       const open = TASKS.filter(t => !t.done).length;
       const od = TASKS.filter(t => t.overdue && !t.done).length;
       const done = TASKS.filter(t => t.done).length;
-      if (stats) {
-        stats.innerHTML = `
-          <div class="tasks-stat"><div class="n">${open}</div><div class="l">Открытых</div></div>
-          <div class="tasks-stat"><div class="n" style="color:#e11d48">${od}</div><div class="l">Просрочено</div></div>
-          <div class="tasks-stat"><div class="n" style="color:#0d9488">${done}</div><div class="l">Выполнено</div></div>`;
+      if(stats){
+        stats.replaceChildren();
+        for(const [number,label,color] of [[open,'Открытых',''],[od,'Просрочено','#e11d48'],[done,'Выполнено','#0d9488']]){
+          const stat=document.createElement('div');stat.className='tasks-stat';
+          const count=textElement('div','n',number);if(color)count.style.color=color;
+          stat.append(count,textElement('div','l',label));stats.append(stat);
+        }
       }
 
-      list.innerHTML = items.map(t => `
-        <div class="task-card ${t.done ? 'done' : ''} ${t.overdue && !t.done ? 'overdue' : ''}">
-          <div class="task-check ${t.done ? 'on' : ''}" onclick="event.stopPropagation(); toggleTask(decodeURIComponent('${encodeURIComponent(String(t.id)).replace(/'/g,'%27')}'))">${t.done ? '✓' : ''}</div>
-          <div class="task-body" onclick="openTaskEditor(decodeURIComponent('${encodeURIComponent(String(t.id)).replace(/'/g,'%27')}'))">
-            <div class="task-title">${escapeHtml(String(t.title || ""))}</div>
-            <div class="task-meta">
-              <span>👤 ${escapeHtml(String(t.patient || ""))}</span>
-              <span>👷 ${escapeHtml(String(t.assignee || ""))}</span>
-              <span>🏷 ${escapeHtml(String(t.source || ""))}</span>
-            </div>
-          </div>
-          <div class="task-right">
-            <div class="badge ${t.overdue && !t.done ? 'rose' : ''}">${escapeHtml(String(t.due || ""))}</div><button type="button" class="badge" onclick="openTaskEditor(decodeURIComponent('${encodeURIComponent(String(t.id)).replace(/'/g,'%27')}'))">Редактировать</button>
-          </div>
-        </div>
-      `).join('') || '<div style="padding:24px;color:#94a3b8;text-align:center">Нет задач в этом фильтре</div>';
+      list.replaceChildren();
+      if(!items.length){const empty=textElement('div','','Нет задач в этом фильтре');Object.assign(empty.style,{padding:'24px',color:'#94a3b8',textAlign:'center'});list.append(empty);return;}
+      for(const task of items){
+        const card=document.createElement('div');card.className='task-card'+(task.done?' done':'')+(task.overdue&&!task.done?' overdue':'');
+        const check=document.createElement('div');check.className='task-check'+(task.done?' on':'');check.textContent=task.done?'✓':'';
+        check.addEventListener('click',event=>{event.stopPropagation();void toggleTask(task.id);});
+        const body=document.createElement('div');body.className='task-body';body.addEventListener('click',()=>openTaskEditor(task.id));
+        const title=textElement('div','task-title',task.title),meta=document.createElement('div');meta.className='task-meta';
+        meta.append(textElement('span','','👤 '+String(task.patient??'')),textElement('span','','👷 '+String(task.assignee??'')),textElement('span','','🏷 '+String(task.source??'')));
+        body.append(title,meta);
+        const right=document.createElement('div');right.className='task-right';
+        right.append(textElement('div','badge'+(task.overdue&&!task.done?' rose':''),task.due));
+        const edit=document.createElement('button');edit.type='button';edit.className='badge';edit.textContent='Редактировать';edit.addEventListener('click',()=>openTaskEditor(task.id));
+        right.append(edit);card.append(check,body,right);list.append(card);
+      }
     }
 
     async function toggleTask(id) {
@@ -543,15 +559,6 @@ const STAGES = [
       window._toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
     }
 
-    renderInbox = function() {
-      const list=document.getElementById('inbox-list');list.innerHTML='';
-      if(window.renderTelegramInboxItems)window.renderTelegramInboxItems(list);
-      DB.inboxOrder.forEach(id=>{const p=DB.patients[id];if(!p)return;const node=document.createElement('div');
-        node.className='sidebar-item px-4 py-3.5'+(id===currentPatientId && !(window.tgHasSelectedChat && window.tgHasSelectedChat())?' active':'');node.onclick=()=>selectPatient(id);
-        const safe=v=>escapeHtml(String(v ?? ''));const title=p.channelIcon==='📞'?p.phone:p.name;
-        node.innerHTML=`<div class="sidebar-item-row"><div class="ch-icon">${safe(p.channelIcon)}</div><div class="ch-body"><div class="ch-top"><span class="ch-name">${safe(title)}</span>${p.unread ? `<span class="unread">${safe(p.unread)}</span>` : `<span class="ch-time">${safe(p.timeLabel)}</span>`}</div><div class="ch-preview">Карточка · ${safe(p.preview)}</div></div></div>`;list.appendChild(node);
-      });updateInboxCount();
-    };
     window.crmCaptureManualUi=function(){
       const view=document.querySelector('.view.active')?.id?.replace('view-','')||'comms';
       const patient=document.getElementById('patient-modal').classList.contains('open')?{mode:patientModalMode,id:patientModalMode==='create'?patientDraftId:document.getElementById('pf-id').value,version:patientEditVersion,fields:window.crmUiState.fields('patient-modal')}:null;
