@@ -24,9 +24,10 @@ function createRuntimeServer(dependencies={}){
   if(!config.storageMode)throw Error('storage_mode_required');
   if(!STORAGE_MODES.includes(config.storageMode))throw Error('invalid_storage_mode');
   const createApplication=dependencies.createApplication||createServer;
+  const applicationOptions=dependencies.observability?{env,observability:dependencies.observability}:{env};
   if(config.storageMode==='legacy'){
     if(productionLike(env))throw Error('legacy_storage_mode_forbidden');
-    const server=createApplication({env});server.storageMode='legacy';return server;
+    const server=createApplication(applicationOptions);server.storageMode='legacy';return server;
   }
   const tenantDatabaseName=requireTenantConfiguration(env,config);
   const connectTenant=dependencies.openTenantConnection||openTenantConnection;
@@ -37,7 +38,7 @@ function createRuntimeServer(dependencies={}){
     sharedExistingDatabase:true
   });
   try{
-    const server=createApplication({env,tenantStore});server.storageMode='tenant';return server;
+    const server=createApplication({...applicationOptions,tenantStore});server.storageMode='tenant';return server;
   }catch(error){
     try{Promise.resolve(tenantStore?.close?.()).catch(()=>{});}catch(_){}
     throw error;

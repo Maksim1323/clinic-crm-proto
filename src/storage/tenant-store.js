@@ -72,7 +72,12 @@ async function syncIndexes(c,id,before,after){
 }
 function createTenantStore(pool){
  if(!pool||typeof pool.connect!=='function'||typeof pool.query!=='function')throw Error('tenant_pool_required');
+ let onLockWait=()=>{},onPoolError=()=>{};
+ function setMonitoring({onLockWait:lockObserver=()=>{},onPoolError:poolObserver=()=>{}}={}){if(typeof lockObserver!=='function'||typeof poolObserver!=='function')throw Error('invalid_storage_observer');onLockWait=lockObserver;onPoolError=poolObserver;}
+ function reportPoolError(){try{onPoolError('tenant');}catch(_){}}
+ async function lockQuery(client,sql,params){const started=process.hrtime.bigint();try{return await client.query(sql,params);}finally{try{onLockWait('tenant',Number(process.hrtime.bigint()-started)/1e6);}catch(_){}}}
  async function create(id,name,state){
+
   if(!ORG.test(id)||typeof name!=='string'||!name.trim()||name.length>120)throw Error('invalid_organization');
   const after=indexes(state);
   return transaction(pool,async c=>{
@@ -85,10 +90,10 @@ function createTenantStore(pool){
   if(!ORG.test(id)||typeof fn!=='function')throw Error('invalid_organization');
   if(botBinding!==null&&(!botBinding||!/^\d{5,15}$/.test(botBinding.botId)||!Number.isSafeInteger(botBinding.revision)||botBinding.revision<1))throw Error('invalid_tenant_worker_scope');
   return transaction(pool,async c=>{
-   const r=await c.query('SELECT name,payload FROM crm_tenant.organizations WHERE id=$1 FOR UPDATE',[id]);if(r.rowCount!==1)throw Error('organization_not_found');
+   const r=await lockQuery(c,'SELECT name,payload FROM crm_tenant.organizations WHERE id=$1 FOR UPDATE',[id]);if(r.rowCount!==1)throw Error('organization_not_found');
    let bot=null;
    if(botBinding){
-    const current=await c.query("SELECT bot_id,revision,status FROM crm_tenant.bots WHERE organization_id=$1 FOR SHARE",[id]);
+    const current=await lockQuery(c,"SELECT bot_id,revision,status FROM crm_tenant.bots WHERE organization_id=$1 FOR SHARE",[id]);
     if(current.rowCount!==1||current.rows[0].bot_id!==botBinding.botId||Number(current.rows[0].revision)!==botBinding.revision||current.rows[0].status!=='active')throw Error('tenant_ai_bot_changed');
     bot={botId:current.rows[0].bot_id,revision:Number(current.rows[0].revision)};
    }
@@ -149,6 +154,6 @@ function createTenantStore(pool){
    delete s.staffLoginFailures[identity.hash(loginName.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {status:200,user:identity.publicUser(u),token:identity.issue(s,u)};
   });
  }
- return {register,login,transactByToken,transactForWorker,pendingOrganizations};
+ return {register,login,transactByToken,transactForWorker,pendingOrganizations,setMonitoring,reportPoolError};
 }
 module.exports={initializeTenantSchema,createTenantStore,tenantIndexes:indexes};

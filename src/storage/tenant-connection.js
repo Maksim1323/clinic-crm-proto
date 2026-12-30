@@ -46,12 +46,12 @@ async function checkSchema(pool,expectedDatabase,sharedExistingDatabase){
 }
 function openTenantConnection({databaseUrl,expectedDatabase,legacyDatabaseName,sharedExistingDatabase=false,PoolClass=Pool}){
  if(typeof databaseUrl!=='string'||!databaseUrl||typeof expectedDatabase!=='string'||!expectedDatabase||expectedDatabase.length>63||typeof legacyDatabaseName!=='string'||!legacyDatabaseName||typeof sharedExistingDatabase!=='boolean'||(sharedExistingDatabase?expectedDatabase!==legacyDatabaseName:expectedDatabase===legacyDatabaseName))throw Error('tenant_database_configuration_required');
- const pool=new PoolClass({connectionString:databaseUrl,max:6,connectionTimeoutMillis:10000});pool.on('error',()=>{});
- const store=createTenantStore(pool);
+ const pool=new PoolClass({connectionString:databaseUrl,max:6,connectionTimeoutMillis:10000});
+ const store=createTenantStore(pool);pool.on('error',()=>store.reportPoolError());
  const ready=checkSchema(pool,expectedDatabase,sharedExistingDatabase).catch(async e=>{await pool.end().catch(()=>{});if(['tenant_database_mismatch','unsupported_tenant_schema'].includes(e?.message))throw Error(e.message);throw Error('tenant_storage_unavailable');});
  let closed=false;
  async function close(){if(closed)return;closed=true;await pool.end().catch(()=>{});}
- return {ready,kind:'tenant-postgres',
+ return {ready,kind:'tenant-postgres',setMonitoring:store.setMonitoring,
   async check(){await ready;await pool.query('SELECT 1');},
   createBotRegistry(options){return createTenantBotRegistry({pool,...options});},
   async transact(){throw Error('unscoped_tenant_transaction_forbidden');},

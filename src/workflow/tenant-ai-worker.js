@@ -71,6 +71,7 @@ function latestInboundId(c){return c?.messages?.filter(message=>message.directio
 function markFailedJob(state,job,c,code,reason,now,stage='dead_letter'){
  job.stage=stage;job.failureCode=code;job.failureReason=String(reason||'Проверьте диалог вручную').slice(0,300);job.deadLetterAt=stage==='dead_letter'?new Date(now).toISOString():undefined;clearLease(job);makeHandoff(c,job.failureReason,now);
 }
+function queuedAge(job,now){const queuedAt=Date.parse(job.createdAt),age=Number.isFinite(queuedAt)?Math.max(0,now-queuedAt):0;job.lastQueueWaitMs=age;return age;}
 function claimJob(state,organizationId,bot,key,now,maxGenerationAttempts=MAX_GENERATION_ATTEMPTS){
  state.jobs=Array.isArray(state.jobs)?state.jobs:[];state.sends=state.sends&&typeof state.sends==='object'?state.sends:{};
  for(const job of state.jobs){
@@ -103,10 +104,10 @@ function claimJob(state,organizationId,bot,key,now,maxGenerationAttempts=MAX_GEN
     if(existing?.status==='pending'||existing?.status==='unknown'){job.sendKey=sendKey;job.stage='sending';job.leaseUntil=now;unknownSend(state,job,c,now);continue;}
     markFailedJob(state,job,c,'duplicate_send_key','Повтор отправки заблокирован: ключ уже использован',now,'failed');continue;
    }
-   const owner=id(),timestamp=new Date(now).toISOString();job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='sending';job.sendAttempts=attempts;job.sendKey=sendKey;job.retryMode='';job.updatedAt=timestamp;
+   const queueWaitMs=queuedAge(job,now),owner=id(),timestamp=new Date(now).toISOString();job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='sending';job.sendAttempts=attempts;job.sendKey=sendKey;job.retryMode='';job.updatedAt=timestamp;
    state.sends[sendKey]={tenantId:organizationId,chatId:job.chatId,jobId:job.id,updateId:job.updateId??null,status:'pending',at:timestamp,provider:'telegram_bot_api',botId:bot.botId,botRevision:bot.revision,attempt:attempts,text:previous.text,textHash:digest(previous.text),idempotencyKey:sendKey,retryOf:job.retryFromSendKey};
    occupied.add(job.chatId);
-   return {organizationId,jobId:job.id,owner,chatId:job.chatId,sendKey,text:previous.text,kind:'send_retry',botId:bot.botId,botRevision:bot.revision,attempt:attempts,asked:null};
+   return {organizationId,jobId:job.id,owner,chatId:job.chatId,sendKey,text:previous.text,kind:'send_retry',botId:bot.botId,botRevision:bot.revision,attempt:attempts,asked:null,queueWaitMs};
   }
   const waiting=job.kind==='waiting_reply',notice=job.kind==='notice',expected=waiting||notice?'waiting':'ai';
   if(c.mode!==expected||c.waitingPaused){job.stage='done';job.completedAt=new Date(now).toISOString();continue;}
@@ -124,19 +125,20 @@ function claimJob(state,organizationId,bot,key,now,maxGenerationAttempts=MAX_GEN
   let text='',asked=null;
   if(notice){const noticeText=queueHandoffNotice(c,job);text=noticeText.text;asked=noticeText.asked;}
   else if(job.kind==='intake'||waiting&&typeof job.reply==='string'&&job.reply.length>0)text=String(job.reply||'');
-  const owner=id(),timestamp=new Date(now).toISOString(),activeSettings=aiSettings.current(state);
+  const queueWaitMs=queuedAge(job,now),owner=id(),timestamp=new Date(now).toISOString(),activeSettings=aiSettings.current(state);
   job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='generating';job.generationAttempts=(Number.isSafeInteger(job.generationAttempts)?job.generationAttempts:0)+1;job.claimMode=c.mode;job.claimModeVersion=c.modeVersion||0;job.claimSettingsVersion=activeSettings.version;job.claimProviderVersion=provider?.version||0;job.claimHistoryHash=digest(context(c));job.lastInputId=latestInboundId(c);job.updatedAt=timestamp;
   occupied.add(job.chatId);
-  return {organizationId,jobId:job.id,owner,chatId:job.chatId,kind:job.kind||'reply',mode:c.mode,modeVersion:c.modeVersion||0,settingsVersion:activeSettings.version,providerVersion:provider?.version||0,provider,clinic:config,history:context(c),historyHash:job.claimHistoryHash,updateId:job.updateId,urgent:!!job.urgent,reply:text,text,asked,botId:bot.botId,botRevision:bot.revision,generationAttempt:job.generationAttempts,lastInputId:job.lastInputId};
+  return {organizationId,jobId:job.id,owner,chatId:job.chatId,kind:job.kind||'reply',mode:c.mode,modeVersion:c.modeVersion||0,settingsVersion:activeSettings.version,providerVersion:provider?.version||0,provider,clinic:config,history:context(c),historyHash:job.claimHistoryHash,updateId:job.updateId,urgent:!!job.urgent,reply:text,text,asked,botId:bot.botId,botRevision:bot.revision,generationAttempt:job.generationAttempts,lastInputId:job.lastInputId,queueWaitMs};
  }
 }
 function createTenantAiWorker(options={}){
- let {store,botRegistry,key,fetch:fetchImpl,aiTimeoutMs=60_000,now=()=>Date.now(),onError=()=>{},maxGenerationAttempts=MAX_GENERATION_ATTEMPTS,maxSendRetries=MAX_SEND_RETRIES}=options;
- if(!store||typeof store.transactForWorker!=='function'||!botRegistry||typeof botRegistry.credentialsForWorker!=='function'||!Number.isSafeInteger(aiTimeoutMs)||aiTimeoutMs<1000||aiTimeoutMs>300_000||typeof now!=='function'||typeof onError!=='function'||!Number.isSafeInteger(maxGenerationAttempts)||maxGenerationAttempts<1||maxGenerationAttempts>10||!Number.isSafeInteger(maxSendRetries)||maxSendRetries<0||maxSendRetries>5)throw Error('invalid_tenant_ai_worker');
+ let {store,botRegistry,key,fetch:fetchImpl,aiTimeoutMs=60_000,now=()=>Date.now(),onError=()=>{},onMetric=()=>{},onProviderRequest=(_provider,operation)=>operation(),maxGenerationAttempts=MAX_GENERATION_ATTEMPTS,maxSendRetries=MAX_SEND_RETRIES}=options;
+ if(!store||typeof store.transactForWorker!=='function'||!botRegistry||typeof botRegistry.credentialsForWorker!=='function'||!Number.isSafeInteger(aiTimeoutMs)||aiTimeoutMs<1000||aiTimeoutMs>300_000||typeof now!=='function'||typeof onError!=='function'||typeof onMetric!=='function'||typeof onProviderRequest!=='function'||!Number.isSafeInteger(maxGenerationAttempts)||maxGenerationAttempts<1||maxGenerationAttempts>10||!Number.isSafeInteger(maxSendRetries)||maxSendRetries<0||maxSendRetries>5)throw Error('invalid_tenant_ai_worker');
  if(key!==null&&key!==undefined&&(!Buffer.isBuffer(key)||key.length!==32))throw Error('tenant_ai_encryption_key_unavailable');
  key=key?Buffer.from(key):null;fetchImpl=fetchImpl||global.fetch;if(typeof fetchImpl!=='function')throw Error('fetch_unavailable');
  const telegramExternal=createExternalClient(fetchImpl);let secureGigachatFetch=null;
  function report(error){try{onError(error==='tenant_ai_worker_error'?'tenant_ai_worker_error':'tenant_ai_worker_error');}catch(_){}}
+ function metric(event,values={}){const item={event};if(Number.isSafeInteger(values.queueWaitMs)&&values.queueWaitMs>=0)item.queueWaitMs=values.queueWaitMs;try{onMetric(item);}catch(_){}}
  function aiFor(settings){
   const runtime=providerSettings.toRuntimeConfig(settings,aiTimeoutMs);let providerFetch=fetchImpl;
   if(runtime.aiProvider==='gigachat'&&!optionsFetchProvided){secureGigachatFetch||=createGigachatFetch(fetchImpl);providerFetch=secureGigachatFetch;}
@@ -216,7 +218,7 @@ function createTenantAiWorker(options={}){
   },{botId:bot.botId,revision:bot.revision});
  }
  async function deliver(task,bot){
-  let response,error;try{response=await createTelegram(telegramExternal,bot.token).send(task.chatId,task.text);}catch(e){error=e;}
+  let response,error;try{response=await onProviderRequest('telegram_bot_api',()=>createTelegram(telegramExternal,bot.token).send(task.chatId,task.text));}catch(e){error=e;}
   const result=sendFailure(response,error);
   if(result.status==='sent')result.messageId=tenantSendMessageId(response,task.sendKey);
   return finishSend(task,bot,result);
@@ -228,6 +230,7 @@ function createTenantAiWorker(options={}){
   if(bot.organizationId!==organizationId||!/^\d{5,15}$/.test(String(bot.botId))||!Number.isSafeInteger(bot.revision)||typeof bot.token!=='string'||!bot.token){report('tenant_ai_worker_error');return {status:'bot_unavailable'};}
   let task;try{task=await claim(organizationId,bot);}catch(e){if(e.message==='tenant_ai_bot_changed')return {status:'stale_bot'};report('tenant_ai_worker_error');return {status:'claim_failed'};}
   if(!task)return {status:'idle'};
+  metric('tenant_ai_job_claimed',{queueWaitMs:task.queueWaitMs});
   if(task.kind==='send_retry')return deliver(task,bot);
   let text=task.text||'',asked=task.asked||null,decision=null;
   const fixed=task.kind==='notice'||task.kind==='intake'||task.kind==='waiting_reply'&&!!task.reply;
@@ -235,7 +238,7 @@ function createTenantAiWorker(options={}){
    if(!task.provider?.apiKey){const failure={code:'tenant_ai_provider_not_configured',reason:'Провайдер ИИ не настроен для этой клиники — проверьте диалог',retryable:false};const result=await recordGenerationFailure(task,failure);return {status:result.status};}
    let ai;try{ai=aiFor(task.provider);}catch(_){const result=await recordGenerationFailure(task,{code:'tenant_ai_provider_unavailable',reason:'Провайдер ИИ недоступен: проверьте настройки клиники',retryable:false});return {status:result.status};}
    if(ai.configError){const result=await recordGenerationFailure(task,{code:'tenant_ai_provider_invalid',reason:'Провайдер ИИ не настроен для этой клиники — проверьте настройки',retryable:false});return {status:result.status};}
-   try{decision=await ai.decide(task.history,{waiting:task.mode==='waiting',clinic:task.clinic});}
+   try{decision=await onProviderRequest(task.provider.provider,()=>ai.decide(task.history,{waiting:task.mode==='waiting',clinic:task.clinic}));}
    catch(e){const result=await recordGenerationFailure(task,{...publicFailure(e,task.provider.provider),retryable:retryableAiError(e)});return {status:result.status};}
    if(!decision||decision.action!=='reply'||typeof decision.reply!=='string'||!decision.reply.trim()||decision.reply.length>3500||riskyOutput(decision.reply)){
     const result=await recordGenerationFailure(task,{code:'ai_response_requires_review',reason:'Ответ ИИ требует проверки сотрудника',retryable:false});return {status:result.status};

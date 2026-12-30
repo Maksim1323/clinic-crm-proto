@@ -19,10 +19,11 @@ function poolDouble({botStatus='active',botId=BOT_ID,revision=4}={}){
  },release(){}};}};
 }
 test('worker transactions require an active bot revision bound to the same tenant row',async()=>{
- const pool=poolDouble(),store=createTenantStore(pool),result=await store.transactForWorker(ORG,(state,name,scope)=>{
+ const pool=poolDouble(),store=createTenantStore(pool),lockWaits=[];store.setMonitoring({onLockWait:(storage,durationMs)=>lockWaits.push({storage,durationMs})});const result=await store.transactForWorker(ORG,(state,name,scope)=>{
   assert.equal(name,'Clinic A');assert.deepEqual(scope,{organizationId:ORG,organizationName:'Clinic A',bot:{botId:BOT_ID,revision:4}});state.marker='worker-write';return 'done';
  },{botId:BOT_ID,revision:4});
  assert.equal(result,'done');assert.equal(pool.payload.marker,'worker-write');assert(pool.calls.some(call=>call.sql.includes('FOR SHARE')&&call.args[0]===ORG));
+ assert.equal(lockWaits.length,2);assert(lockWaits.every(item=>item.storage==='tenant'&&item.durationMs>=0));
  const inactive=createTenantStore(poolDouble({botStatus:'unknown'}));await assert.rejects(inactive.transactForWorker(ORG,()=>null,{botId:BOT_ID,revision:4}),/tenant_ai_bot_changed/);
  await assert.rejects(store.transactForWorker(ORG,()=>null,{botId:'bad',revision:4}),/invalid_tenant_worker_scope/);
 });

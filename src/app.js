@@ -3,6 +3,7 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {readConfig}=require('./config');
 const {openTransactionStore}=require('./storage/transaction-store');
+const {createObservability,classifyRequestRoute}=require('./observability/monitor');
 const {createExternalClient}=require('./integrations/http-client');
 const {createAI}=require('./integrations/ai');
 const {createGigachatFetch}=require('./integrations/gigachat-transport');
@@ -42,6 +43,7 @@ const {isDeepStrictEqual}=require('node:util');
 
 function createServer(options={}) {
   const env=options.env||process.env, callFetch=options.fetch||global.fetch;
+  const observability=options.observability||createObservability({env,writeLog:options.observabilityLogger});
   const config=readConfig(env,options.dataFile),{admin}=config;
   const environmentConfig={...config};
   const integrationSecretsKey=integrationSettings.keyFromEnv(env.INTEGRATION_SECRETS_KEY);
@@ -77,7 +79,9 @@ function createServer(options={}) {
   const tenantStore=options.tenantStore||null;
   if(tenantStore&&(options.testStore||options.testOrganizations||options.testBots||options.testSimulatedAutoReply||options.testSimulatedWebhook||legacyBotConfigurationPresent||config.telegramApiId||config.telegramApiHash||config.telegramSession))throw Error('unsafe_tenant_configuration');
   if(tenantStore&&(!tenantStore.ready||typeof tenantStore.ready.then!=='function'||typeof tenantStore.check!=='function'||typeof tenantStore.login!=='function'||typeof tenantStore.register!=='function'||typeof tenantStore.transactByToken!=='function'||typeof tenantStore.close!=='function'))throw Error('invalid_tenant_store');
-  const store=tenantStore?{ready:tenantStore.ready,kind:tenantStore.kind,transact:async()=>{throw Error('unscoped_tenant_transaction_forbidden');},close:()=>tenantStore.close()}:options.testStore||openTransactionStore(config);
+  const storageMonitoring={onLockWait:(storage,durationMs)=>observability.recordDbLockWait(storage,durationMs),onPoolError:storage=>observability.log('error','db_pool_error',{storage,error_type:'internal_error'})};
+  if(typeof tenantStore?.setMonitoring==='function')tenantStore.setMonitoring(storageMonitoring);
+  const store=tenantStore?{ready:tenantStore.ready,kind:tenantStore.kind,transact:async()=>{throw Error('unscoped_tenant_transaction_forbidden');},close:()=>tenantStore.close()}:options.testStore||openTransactionStore(config,storageMonitoring);
   const external=createExternalClient(callFetch);
   let tenantBotRegistry=options.tenantBotRegistry||null;
   if(tenantBotRegistry&&!tenantStore)throw Error('tenant_bot_registry_requires_tenant_store');
@@ -89,8 +93,8 @@ function createServer(options={}) {
   if(tenantBotRegistry&&(!tenantStore||typeof tenantBotRegistry.ready!=='function'||typeof tenantBotRegistry.connectForToken!=='function'||typeof tenantBotRegistry.rotateForToken!=='function'||typeof tenantBotRegistry.disconnectForToken!=='function'||typeof tenantBotRegistry.reconcileForToken!=='function'||typeof tenantBotRegistry.statusForToken!=='function'||typeof tenantBotRegistry.processWebhook!=='function'))throw Error('invalid_tenant_bot_registry');
   let tenantAiWorker=null,tenantAiScheduler=null;
   if(tenantStore&&tenantBotRegistry&&typeof tenantStore.transactForWorker==='function'&&typeof tenantStore.pendingOrganizations==='function'&&typeof tenantBotRegistry.credentialsForWorker==='function'){
-    tenantAiWorker=createTenantAiWorker({store:tenantStore,botRegistry:tenantBotRegistry,key:integrationSecretsKey,fetch:options.fetch,aiTimeoutMs:config.aiTimeoutMs,onError:()=>console.error('Tenant AI worker failed.')});
-    tenantAiScheduler=createTenantAiScheduler({store:tenantStore,worker:tenantAiWorker,onError:()=>console.error('Tenant AI scheduler failed.')});
+    tenantAiWorker=createTenantAiWorker({store:tenantStore,botRegistry:tenantBotRegistry,key:integrationSecretsKey,fetch:options.fetch,aiTimeoutMs:config.aiTimeoutMs,onError:()=>observability.log('error','tenant_ai_worker_error',{worker:'tenant',error_type:'internal_error'}),onMetric:metric=>{if(metric.event==='tenant_ai_job_claimed')observability.recordQueueAge('tenant',metric.queueWaitMs);},onProviderRequest:observability.measureProviderRequest});
+    tenantAiScheduler=createTenantAiScheduler({store:tenantStore,worker:{runOnce:(organizationId,correlationId)=>observability.runWithCorrelationId(correlationId,()=>tenantAiWorker.runOnce(organizationId))},onError:()=>observability.log('error','tenant_ai_scheduler_error',{worker:'tenant',error_type:'internal_error'}),onMetric:metric=>observability.runWithCorrelationId(metric.correlationId,()=>{observability.setWorkerActive('tenant',metric.active);observability.log('info',metric.event,{worker:'tenant',active:metric.active,duration_ms:metric.durationMs});})});
   }
   const externalSchedule=createExternalScheduleClient(options.externalScheduleDependencies||{});
   // Local experimental injection remains separate from the new tenant adapter.
@@ -116,10 +120,15 @@ function createServer(options={}) {
       gmail:createGmail(runtimeConfig,callFetch),mailru:createMailru(runtimeConfig,options.mailruDependencies||{})
     };
   }
+  function observeAI(client,provider){
+    const observed={...client};
+    for(const method of ['decide','staffAssist'])if(typeof client?.[method]==='function')observed[method]=(...args)=>observability.measureProviderRequest(provider,()=>client[method](...args));
+    return observed;
+  }
   function installProviderSet(settings,set=makeProviderSet(settings)){
     Object.assign(config,integrationSettings.toRuntimeConfig(settings));
     activeIntegrationSettings=settings;
-    ai=set.ai;telegramUser=set.telegramUser;vk=set.vk;whatsapp=set.whatsapp;gmail=set.gmail;mailru=set.mailru;
+    ai=observeAI(set.ai,set.config?.aiProvider||config.aiProvider);telegramUser=set.telegramUser;vk=set.vk;whatsapp=set.whatsapp;gmail=set.gmail;mailru=set.mailru;
   }
   installProviderSet(activeIntegrationSettings);
   let integrationsChanging=false,pollingDone=Promise.resolve();
@@ -292,7 +301,7 @@ function createServer(options={}) {
     return {...task,key,text:decision.reply.trim(),asked:contactQuestion(decision.reply),before:c.messages.filter(m=>m.direction==='in').at(-1)?.id};
   });}
   async function deliver(task){
-    let result;try{result=await sendChannel(task.channel||'telegram',{id:task.chatId,channel:task.channel||'telegram',channelAddress:task.channelAddress,providerConversationId:task.providerConversationId,emailSubject:task.emailSubject,replyToMessageId:task.replyToMessageId,emailReferences:task.emailReferences},task.text);}catch(_){result=null;}
+    const channel=task.channel||'telegram';let result;try{result=await observability.measureProviderRequest(channel,()=>sendChannel(channel,{id:task.chatId,channel,channelAddress:task.channelAddress,providerConversationId:task.providerConversationId,emailSubject:task.emailSubject,replyToMessageId:task.replyToMessageId,emailReferences:task.emailReferences},task.text));}catch(_){result=null;}
     await store.transact(state=>{
       const job=owned(state,task),c=state.conversations[task.chatId];if(!job||job.stage!=='sending'||!c)return;
       const key=task.notice?task.jobId:task.key,entry=state.sends[key],current=Date.now(),timestamp=new Date(current).toISOString();
@@ -392,14 +401,14 @@ function createServer(options={}) {
     telegramStarting=true;
     telegramStartPromise=(async()=>{
       try{
-        await telegramUser.start({
+        await observability.measureProviderRequest('telegram',()=>telegramUser.start({
           loadState:()=>store.transact(state=>{state.channelState||={};const rows=state.channelState.telegramEntities;return {updateState:state.channelState.telegramUpdateState||null,entities:Array.isArray(rows)?rows:Object.values(rows||{})};}),
           saveUpdateState:updateState=>store.transact(state=>{state.channelState||={};if(updateState)state.channelState.telegramUpdateState=updateState;else delete state.channelState.telegramUpdateState;}),
           saveEntities:rows=>store.transact(state=>{state.channelState||={};const saved=Array.isArray(state.channelState.telegramEntities)?state.channelState.telegramEntities:[];const entities=new Map(saved.map(row=>[String(row?.[0]||''),row]));for(const row of rows){const id=String(row?.[0]||'');if(!/^-?\d{1,24}$/.test(id))continue;entities.delete(id);entities.set(id,row);}while(entities.size>5000)entities.delete(entities.keys().next().value);state.channelState.telegramEntities=[...entities.values()];}),
           onMessage:async message=>{const result=await store.transact(state=>processInboundMessage(state,message));if(result.status!==200)throw Error('telegram_inbound_rejected');schedule();},
           onStatus:status=>recordChannelHealth('telegram',{failed:status.state!=='ready',issue:status.issue||''})
-        });
-      }catch(_){await recordChannelHealth('telegram',{failed:true,issue:'provider_unavailable'});console.error('Ошибка подключения Telegram-аккаунта.');}
+        }));
+      }catch(_){await recordChannelHealth('telegram',{failed:true,issue:'provider_unavailable'});observability.log('error','channel_start_failed',{provider:'telegram',error_type:'internal_error'});}
       finally{telegramStarting=false;}
       return {ok:telegramUser.isReady()};
     })();
@@ -442,7 +451,7 @@ function createServer(options={}) {
     if(closed||pollingChannels||tenantStore||testOrganizations||integrationsChanging||!integrationsInitialized)return;
     const pending=[];if(channelConfigured('gmail'))pending.push(['gmail',pollGmail]);if(channelConfigured('mailru'))pending.push(['mailru',pollMailru]);if(!pending.length)return;
     pollingChannels=true;let finish;pollingDone=new Promise(resolve=>{finish=resolve;});
-    try{await Promise.all(pending.map(async([channel,poll])=>{try{await poll();}catch(_){try{await recordChannelHealth(channel,{failed:true,issue:'provider_unavailable'});}catch(__){}console.error('Ошибка опроса канала:',channel);}}));}
+    try{await Promise.all(pending.map(async([channel,poll])=>{try{await observability.measureProviderRequest(channel,poll);}catch(_){try{await recordChannelHealth(channel,{failed:true,issue:'provider_unavailable'});}catch(__){}observability.log('error','channel_poll_failed',{provider:channel,error_type:'internal_error'});}}));}
     finally{pollingChannels=false;finish();}
   }
   let integrationApplyQueue=Promise.resolve();
@@ -481,7 +490,7 @@ function createServer(options={}) {
     let heartbeatPending=null;
     const heartbeat=setInterval(()=>{
       if(heartbeatPending)return;
-      heartbeatPending=extendJobLease(task).catch(()=>{console.error('AI worker lease heartbeat failed.');return false;}).finally(()=>{heartbeatPending=null;});
+      heartbeatPending=extendJobLease(task).catch(()=>{observability.log('error','ai_worker_heartbeat_failed',{worker:tenantStore?'tenant':'legacy',error_type:'internal_error'});return false;}).finally(()=>{heartbeatPending=null;});
     },LEASE_HEARTBEAT_MS);heartbeat.unref();
     try{
       if(task.notice){await deliver(task);return;}
@@ -489,8 +498,8 @@ function createServer(options={}) {
     }finally{clearInterval(heartbeat);if(heartbeatPending)await heartbeatPending.catch(()=>{});}
   }
   const {createAiWorkerPool}=require('./workflow/ai-worker-pool');
-  const aiWorkerPool=tenantStore?null:createAiWorkerPool({claim:claimJob,execute:processQueueTask,concurrency:config.aiWorkerPoolEnabled?config.aiWorkerConcurrency:1,onError:()=>console.error('AI worker pool failed.'),onMetric:metric=>console.info('AI worker metric:',JSON.stringify(metric))});
-  function schedule(){if(!closed&&!testOrganizations&&!tenantStore)setImmediate(()=>aiWorkerPool.tick().catch(()=>console.error('Ошибка очереди ИИ')));}
+  const aiWorkerPool=tenantStore?null:createAiWorkerPool({claim:claimJob,execute:(task,correlationId)=>observability.runWithCorrelationId(correlationId,()=>processQueueTask(task)),concurrency:config.aiWorkerPoolEnabled?config.aiWorkerConcurrency:1,onError:()=>observability.log('error','ai_worker_pool_error',{worker:'legacy',error_type:'internal_error'}),onMetric:metric=>observability.runWithCorrelationId(metric.correlationId,()=>{observability.setWorkerActive('legacy',metric.active);if(metric.event==='ai_worker_started')observability.recordQueueAge('legacy',metric.queueWaitMs);observability.log('info',metric.event,{worker:'legacy',active:metric.active,duration_ms:metric.durationMs,queue_age_ms:metric.queueWaitMs});})});
+  function schedule(){if(!closed&&!testOrganizations&&!tenantStore)setImmediate(()=>aiWorkerPool.tick().catch(()=>observability.log('error','ai_queue_tick_failed',{worker:'legacy',error_type:'internal_error'})));}
   const integrationInitPromise=store.ready.then(async()=>{
     if(tenantStore||testOrganizations){integrationsInitialized=true;integrationSource='unavailable';return;}
     const stored=await store.transact(state=>({cipher:state.integrationSettingsCipher||null,restoreDrill:state.integrationsDisabledForRestoreDrill===true}));
@@ -501,13 +510,29 @@ function createServer(options={}) {
   const workerTimers=tenantStore?[]:[setInterval(schedule,2000),setInterval(pollChannels,config.channelPollIntervalMs),setInterval(()=>{if(channelConfigured('telegram')&&telegramUser?.needsStart())startTelegramAccount();},config.channelPollIntervalMs)];workerTimers.forEach(timer=>timer.unref());
   const telegramBootPromise=integrationInitPromise.then(async()=>{schedule();const poll=pollChannels().catch(()=>{}),telegramStart=startTelegramAccount();await Promise.all([poll,telegramStart]);return telegramStart;}).catch(()=>({ok:false}));
   function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/integration-settings-ui.js':['js/integration-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8'],'/js/external-schedule-ui.js':['js/external-schedule-ui.js','text/javascript; charset=utf-8'],'/js/ui-events.js':['js/ui-events.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
-  const server=http.createServer(async(req,res)=>{
-    res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
-    const pathname=new URL(req.url,'http://localhost').pathname;
+  const server=http.createServer((req,res)=>observability.runWithCorrelationId(req.headers['x-request-id'],async()=>{
+    const startedAt=process.hrtime.bigint();let pathname='/';try{pathname=new URL(req.url,'http://localhost').pathname;}catch(_){}
+    const route=classifyRequestRoute(pathname),correlationId=observability.currentCorrelationId();let responseRecorded=false;
+    res.setHeader('X-Request-ID',correlationId);res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
+    const recordResponse=status=>{if(responseRecorded)return;responseRecorded=true;observability.recordApiRequest({method:req.method,route,status,durationMs:Number(process.hrtime.bigint()-startedAt)/1e6});};
+    if(typeof res.once==='function'){res.once('finish',()=>recordResponse(res.statusCode));res.once('close',()=>{if(!res.writableFinished)recordResponse(499);});}
+    else{let responseStatus=200;const originalWriteHead=res.writeHead?.bind(res),originalEnd=res.end?.bind(res);if(originalWriteHead)res.writeHead=(status,...args)=>{responseStatus=status;return originalWriteHead(status,...args);};if(originalEnd)res.end=(...args)=>{recordResponse(responseStatus);return originalEnd(...args);};}
+    const checkStorage=async()=>{if(tenantStore)await tenantStore.check();else if(testOrganizations)await testOrganizations.check();else await store.transact(()=>null);};
+    const runtimeStatus={status:'ok',mode:tenantStore?'tenant':testOrganizations?'experimental-multiclinic':'single-clinic',storage:store.kind};
     try{
+      if(req.method==='GET'&&pathname==='/live')return json(res,200,{status:'ok'});
+      if(req.method==='GET'&&pathname==='/metrics'){
+        if(!observability.metricsEnabled)return fail(res,404,'Не найдено');
+        const authorization=req.headers.authorization,match=typeof authorization==='string'?authorization.match(/^Bearer ([^\s]+)$/):null;
+        if(!match||!observability.verifyMetricsToken(match[1])){res.setHeader('WWW-Authenticate','Bearer');return fail(res,401,'Недопустимые учетные данные.');}
+        res.writeHead(200,{'content-type':'text/plain; version=0.0.4; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});return res.end(observability.exportPrometheus());
+      }
+      if(req.method==='GET'&&(pathname==='/health'||pathname==='/ready')){
+        try{if(pathname==='/ready')await server.ready;else await store.ready;if(testOrganizations)await testOrganizations.ready;await checkStorage();return json(res,200,runtimeStatus);}
+        catch(error){observability.log('warn','readiness_check_failed',{storage:tenantStore?'tenant':'legacy',error_type:observability.classifyError(error)});return json(res,503,{status:'not_ready'});}
+      }
       await store.ready;if(testOrganizations)await testOrganizations.ready;
       if(req.method==='GET'&&files(req,res,pathname))return;
-      if(req.method==='GET'&&pathname==='/health'){if(tenantStore)await tenantStore.check();else if(testOrganizations)await testOrganizations.check();else await store.transact(()=>null);return json(res,200,{status:'ok',mode:tenantStore?'tenant':testOrganizations?'experimental-multiclinic':'single-clinic',storage:store.kind});}
       const tenantWebhookPath=pathname.match(/^\/api\/telegram\/webhook\/([A-Za-z0-9_-]{43})$/);
       if(tenantStore&&tenantWebhookPath){
         if(req.method!=='POST')return fail(res,405,'Метод не поддерживается');
@@ -716,7 +741,7 @@ function createServer(options={}) {
         });
         if(result.status!==200)return json(res,result.status,result.data);
         try{await applyRuntimeIntegrationSettings(result.data.settings,'crm');}
-        catch(_){console.error('Не удалось применить сохранённые настройки интеграций.');return fail(res,500,'Настройки сохранены, но не удалось применить интеграции. Проверьте журнал сервиса.');}
+        catch(_){observability.log('error','integration_settings_apply_failed',{error_type:'internal_error'});return fail(res,500,'Настройки сохранены, но не удалось применить интеграции. Проверьте журнал сервиса.');}
         return json(res,200,{current:integrationSettings.publicSettings(activeIntegrationSettings,{encryptionReady:true,source:integrationSource})});
       }
       if(req.method==='GET'&&pathname==='/api/channels'){
@@ -986,7 +1011,7 @@ function createServer(options={}) {
           }catch(e){if(e.message==='unauthorized')return fail(res,401,'Сессия закончилась. Войдите снова.');if(e.message==='bot_changed')return fail(res,409,'Бот изменился. Повторите отправку.');throw e;}
           if(start.value.status!==200)return json(res,start.value.status,start.value.data);
           // Bot transport is confined to the unshipped, explicitly injected tenant experiment.
-          const {createTelegram}=require('./integrations/telegram');let sent;try{sent=await createTelegram(external,creds.token).send(id,text);}catch(_){sent=null;}
+          const {createTelegram}=require('./integrations/telegram');let sent;try{sent=await observability.measureProviderRequest('telegram',()=>createTelegram(external,creds.token).send(id,text));}catch(_){sent=null;}
           // Finish by the server-resolved organization, not a client parameter;
           // preserve the outcome even if the employee logged out during sending.
           const finish=await testOrganizations.transact(start.organizationId,state=>{const c=state.conversations[id],entry=state.sends[key];if(!c||!entry||entry.status!=='pending'||entry.botRevision!==creds.revision||entry.botRoute!==creds.route)return error(502,'Результат отправки неизвестен. Проверьте Telegram перед повтором.');
@@ -1003,7 +1028,7 @@ function createServer(options={}) {
           state.sends[key]={chatId:id,channel,status:'pending',at:new Date().toISOString(),actorId:actor.id,actorName:actor.name};identity.audit(state,actor,channel==='telegram'?'telegram_send_requested':'channel_send_requested','conversation',id);return response(200,{ok:true,...context});
         });
         if(start.status!==200)return json(res,start.status,start.data);
-        const context=start.data;let sent;try{sent=await sendChannel(context.channel,context,text);}catch(_){sent=null;}
+        const context=start.data;let sent;try{sent=await observability.measureProviderRequest(context.channel,()=>sendChannel(context.channel,context,text));}catch(_){sent=null;}
         const finish=await store.transact(state=>{
           const c=state.conversations[id],entry=state.sends[key];if(!c||!entry)return error(502,'Результат отправки неизвестен. Проверьте канал перед повтором.');
           if(!sent){entry.status='unknown';return error(502,'Результат отправки неизвестен. Проверьте канал перед повтором.');}
@@ -1012,8 +1037,8 @@ function createServer(options={}) {
         });return json(res,finish.status,finish.data);
       }
       return fail(res,405,'Метод не поддерживается');
-    }catch(e){if(e.httpStatus)return fail(res,e.httpStatus,e.message);if(e.message==='too_large')return fail(res,413,'Слишком большой запрос');if(e.message==='bad_json')return fail(res,400,'Некорректный JSON');console.error('Ошибка запроса:',/^(?:invalid_relational_[a-z_]+|relational_[a-z_]+|legacy_state_roundtrip_mismatch|unsupported_relational_schema)$/.test(e.message)?e.message:(e.code||e.name||'error'));return fail(res,502,'Ошибка сервиса или хранилища. Проверьте настройки и журналы Render.');}
-  });
+    }catch(e){if(e.httpStatus)return fail(res,e.httpStatus,e.message);if(e.message==='too_large')return fail(res,413,'Слишком большой запрос');if(e.message==='bad_json')return fail(res,400,'Некорректный JSON');observability.log('error','http_request_failed',{error_type:observability.classifyError(e)});return fail(res,502,'Ошибка сервиса или хранилища. Проверьте настройки и журналы Render.');}
+  }));
   server.ready=integrationInitPromise.then(async()=>{
     if(tenantBotRegistry)await tenantBotRegistry.ready();
     if(closed)return;
@@ -1022,6 +1047,6 @@ function createServer(options={}) {
     if(typeof store.inspect!=='function')throw Error('restricted_staff_mode_read_only_preflight_unavailable');
     const report=await store.inspect(state=>restrictedRoles.readiness(state,aiSettings.current(state).config));
     if(!restrictedRoles.readyToEnable(report))throw Error('restricted_staff_mode_preflight_failed');
-  });Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;workerTimers.forEach(timer=>clearInterval(timer));const tenantAiStopped=tenantAiScheduler?tenantAiScheduler.stop().catch(()=>{}):Promise.resolve(),legacyAiStopped=aiWorkerPool?aiWorkerPool.stop().catch(()=>{}):Promise.resolve();mailru.close();telegramUser.close().catch(()=>{}).finally(()=>{Promise.all([tenantAiStopped,legacyAiStopped]).finally(()=>store.close().catch(()=>{}));});});return server;
+  });server.observability=observability;Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;workerTimers.forEach(timer=>clearInterval(timer));const tenantAiStopped=tenantAiScheduler?tenantAiScheduler.stop().catch(()=>{}):Promise.resolve(),legacyAiStopped=aiWorkerPool?aiWorkerPool.stop().catch(()=>{}):Promise.resolve();mailru.close();telegramUser.close().catch(()=>{}).finally(()=>{Promise.all([tenantAiStopped,legacyAiStopped]).finally(()=>store.close().catch(()=>{}));});});return server;
 }
 module.exports={createServer};

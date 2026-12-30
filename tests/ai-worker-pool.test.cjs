@@ -18,7 +18,7 @@ async function startFixture({fetch,concurrency=2,enabled=true,initialState=null}
  if(initialState)fs.writeFileSync(file,JSON.stringify(initialState));
  const secret='synthetic_webhook_secret_1234567890';
  const env={ADMIN_TOKEN:'synthetic-admin-token-with-more-than-24-characters',TELEGRAM_BOT_TOKEN:'123456:'+'s'.repeat(35),TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'synthetic-gemini-key',AI_WORKER_POOL_ENABLED:enabled?'true':'false',AI_WORKER_CONCURRENCY:String(concurrency)};
- const server=createServer({env,fetch,dataFile:file});await server.ready;
+ const logLines=[],server=createServer({env,fetch,dataFile:file,observabilityLogger:line=>logLines.push(line)});await server.ready;
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  const root='http://127.0.0.1:'+server.address().port;
  async function incoming(updateId,chatId,text){
@@ -29,7 +29,7 @@ async function startFixture({fetch,concurrency=2,enabled=true,initialState=null}
   if(server.listening)await new Promise(resolve=>server.close(resolve));
   await new Promise(resolve=>setImmediate(resolve));fs.rmSync(dir,{recursive:true,force:true});
  }
- return {server,file,incoming,close};
+ return {server,file,incoming,logLines,close};
 }
 const fetchHttp=global.fetch;
 
@@ -47,7 +47,9 @@ test('AI worker pool bounds global concurrency, refills slots, and emits identif
   gates.get('synthetic-a').resolve();await until(()=>started.length===3);assert.equal(maximum,2);
   gates.get('synthetic-b').resolve();gates.get('synthetic-c').resolve();await pool.stop();
  }finally{for(const gate of gates.values())gate.resolve();await pool.stop();}
- assert.equal(pool.activeCount,0);assert(metrics.some(item=>item.event==='ai_worker_started'&&item.queueWaitMs===10));assert(metrics.every(item=>!Object.hasOwn(item,'jobId')&&!Object.hasOwn(item,'chatId')&&!Object.hasOwn(item,'text')));
+ assert.equal(pool.activeCount,0);assert(metrics.some(item=>item.event==='ai_worker_started'&&item.queueWaitMs===10));
+ const starts=metrics.filter(item=>item.event==='ai_worker_started'),finishes=metrics.filter(item=>item.event==='ai_worker_finished');assert(starts.every(item=>/^[a-f0-9-]{36}$/i.test(item.correlationId)));assert.deepEqual(starts.map(item=>item.correlationId).sort(),finishes.map(item=>item.correlationId).sort());
+ assert(metrics.every(item=>!Object.hasOwn(item,'jobId')&&!Object.hasOwn(item,'chatId')&&!Object.hasOwn(item,'text')));
  assert.throws(()=>createAiWorkerPool({claim:async()=>null,execute:async()=>{},concurrency:0}),/invalid_ai_worker_pool/);
 });
 
@@ -65,7 +67,13 @@ test('independent conversations are generated in parallel when the pool flag is 
  try{
   await fixture.incoming(1001,4101,'Synthetic question A');await fixture.incoming(1002,4102,'Synthetic question B');
   await Promise.race([bothStarted.promise,until(()=>generated.length===2)]);assert.equal(generated.length,2);assert.equal(maximum,2);
-  gate.resolve();await until(()=>sent.length===2);assert.equal(maximum,2);assert.deepEqual(sent.map(item=>item.text).sort(),['Synthetic answer A','Synthetic answer B']);
+  gate.resolve();await until(()=>sent.length===2);await until(()=>fixture.logLines.map(line=>JSON.parse(line)).filter(row=>row.event==='ai_worker_finished').length===2);assert.equal(maximum,2);assert.deepEqual(sent.map(item=>item.text).sort(),['Synthetic answer A','Synthetic answer B']);
+  const rows=fixture.logLines.map(line=>JSON.parse(line)),starts=rows.filter(row=>row.event==='ai_worker_started'),finishes=rows.filter(row=>row.event==='ai_worker_finished');
+  assert.equal(starts.length,2);assert.equal(finishes.length,2);assert.equal(new Set(starts.map(row=>row.correlation_id)).size,2);
+  assert.deepEqual(starts.map(row=>row.correlation_id).sort(),finishes.map(row=>row.correlation_id).sort());
+  for(const start of starts){assert.match(start.correlation_id,/^[a-f0-9-]{36}$/i);assert(rows.some(row=>row.event==='provider_request_complete'&&row.provider==='gemini'&&row.correlation_id===start.correlation_id),'legacy AI provider log inherits its worker execution correlation ID');}
+  assert(rows.every(row=>!Object.hasOwn(row,'jobId')&&!Object.hasOwn(row,'chatId')&&!Object.hasOwn(row,'text')));
+  const serializedLogs=fixture.logLines.join('');for(const privateText of ['Synthetic question A','Synthetic question B','Synthetic answer A','Synthetic answer B'])assert(!serializedLogs.includes(privateText));
  }finally{gate.resolve();}
 });
 

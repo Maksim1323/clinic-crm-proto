@@ -10,10 +10,11 @@ function validate(state, normalize=true) {
   if(!Array.isArray(state.jobs)){if(state.jobs!==undefined)throw Error('invalid_store');if(normalize)state.jobs=[];}
   return state;
 }
-function openTransactionStore(config) {
+function openTransactionStore(config,{onLockWait=()=>{},onPoolError=()=>{}}={}) {
+  if(typeof onLockWait!=='function'||typeof onPoolError!=='function')throw Error('invalid_storage_observer');
   if(config.databaseUrl) {
     const pool = new Pool({connectionString:config.databaseUrl, connectionTimeoutMillis:10000, max:6});
-    pool.on('error',()=>console.error('Соединение с хранилищем закрыто'));
+    pool.on('error',()=>{try{onPoolError('legacy');}catch(_){}});
     const ready=(async()=>{
       const client=await pool.connect();
       try {
@@ -34,7 +35,10 @@ function openTransactionStore(config) {
       await ready; const client=await pool.connect();
       try {
         await client.query('BEGIN');
-        const result=await client.query('SELECT payload,md5(payload::text) AS hash FROM clinic_state WHERE id=1 FOR UPDATE');
+        const lockStarted=process.hrtime.bigint();
+        let result;
+        try{result=await client.query('SELECT payload,md5(payload::text) AS hash FROM clinic_state WHERE id=1 FOR UPDATE');}
+        finally{try{onLockWait('legacy',Number(process.hrtime.bigint()-lockStarted)/1e6);}catch(_){}}
         if(result.rowCount!==1)throw Error('invalid_store');
         const legacy=validate(result.rows[0].payload,false), loaded=await relational.load(client,legacy,result.rows[0].hash), state=validate(loaded.state), value=fn(state);
         if(value && typeof value.then==='function')throw Error('async_transaction_forbidden');

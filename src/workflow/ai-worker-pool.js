@@ -1,5 +1,7 @@
 'use strict';
 
+const crypto=require('node:crypto');
+
 // Bounded local worker pool. The queue's claim operation owns the durable
 // conversation/lease checks; this module only limits concurrent executions.
 function createAiWorkerPool({claim,execute,concurrency=1,onError=()=>{},onMetric=()=>{}}={}){
@@ -10,14 +12,15 @@ function createAiWorkerPool({claim,execute,concurrency=1,onError=()=>{},onMetric
  function metric(event,values={}){
   const item={event};
   for(const field of ['active','queueWaitMs','durationMs'])if(Number.isSafeInteger(values[field])&&values[field]>=0)item[field]=values[field];
+  if(typeof values.correlationId==='string'&&/^[a-f0-9-]{36}$/i.test(values.correlationId))item.correlationId=values.correlationId;
   try{onMetric(item);}catch(_){}
  }
  function executeClaimed(task){
-  const token=++sequence,startedAt=Date.now();
-  metric('ai_worker_started',{active:running.size+1,queueWaitMs:task.queueWaitMs});
-  const pending=Promise.resolve().then(()=>execute(task)).catch(report).finally(()=>{
+  const token=++sequence,startedAt=Date.now(),correlationId=crypto.randomUUID();
+  metric('ai_worker_started',{active:running.size+1,queueWaitMs:task.queueWaitMs,correlationId});
+  const pending=Promise.resolve().then(()=>execute(task,correlationId)).catch(report).finally(()=>{
    const durationMs=Math.max(0,Date.now()-startedAt);running.delete(token);
-   metric('ai_worker_finished',{active:running.size,durationMs});
+   metric('ai_worker_finished',{active:running.size,durationMs,correlationId});
    if(stopped)return;
    if(scanning)rescan=true;else setImmediate(()=>tick().catch(report));
   });

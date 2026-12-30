@@ -61,6 +61,14 @@ function registry(){return {async credentialsForWorker(organizationId){return or
 function workerFor(store,wire,{now=()=>1_800_000_000_000,...options}={}){
  return createTenantAiWorker({store,botRegistry:registry(),key,fetch:wire.fetch,now,aiTimeoutMs:10_000,onError:()=>{},...options});
 }
+test('tenant queue claims report synthetic queue age without task identifiers',async()=>{
+ const now=1_800_000_000_000,state=baseState();state.jobs[0].createdAt=new Date(now-9_000).toISOString();
+ const store=memoryStore(state),wire=makeFetch(),metrics=[],worker=workerFor(store,wire,{now:()=>now,onMetric:value=>metrics.push(value)});
+ assert.deepEqual(await worker.runOnce(ORG_A),{status:'sent'});
+ assert.deepEqual(metrics,[{event:'tenant_ai_job_claimed',queueWaitMs:9_000}]);
+ assert.equal(wire.calls.ai.length,1);assert.equal(wire.calls.telegram.length,1);
+});
+
 test('worker constructor accepts isolated runtime dependencies and applies bounded limits',()=>{
  const store=memoryStore(baseState()),wire=makeFetch();
  const worker=workerFor(store,wire);
