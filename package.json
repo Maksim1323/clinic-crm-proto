@@ -11,6 +11,7 @@
     "test:providers": "node scripts/test-suites.cjs providers",
     "test:integration": "node scripts/test-suites.cjs integration",
     "test:api": "node --test tests/server.test.cjs",
+    "qa:load-smoke": "node --test tests/load/qa-load-smoke.test.cjs",
     "check:storage": "node scripts/check-storage.js",
     "test:ui": "node --test tests/journey.test.cjs",
     "telegram:session": "node scripts/telegram-session.cjs",
