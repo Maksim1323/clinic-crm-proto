@@ -23,7 +23,6 @@ npm run test:ui
 
 ```text
 index.html, css/, js/        Статический интерфейс и GitHub Pages
-ident-amocrm-ai.html        Сохранённый прежний отдельный прототип
 src/server.js               Штатный запуск Node.js
 src/server-bootstrap.js      Явный выбор legacy/tenant storage и bootstrap соединений
 src/app.js                  Маршруты, Telegram update handling и очередь ответов

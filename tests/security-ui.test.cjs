@@ -23,7 +23,6 @@ test('CSP enforces script-src without inline handlers; manual-card form payload 
   });
 
   const root = 'http://127.0.0.1:' + app.address().port;
-  assert.equal((await fetch(root + '/ident-amocrm-ai.html')).status, 404, 'legacy standalone prototype is not served as part of this CRM');
   const page = await fetch(root + '/');
   const policy = page.headers.get('content-security-policy');
   const scriptPolicy = policy.split(';').map(value => value.trim()).find(value => value.startsWith('script-src '));
