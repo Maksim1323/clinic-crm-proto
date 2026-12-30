@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {Pool} = require('pg');
 const relational = require('./relational-state');
+const schemaMigrations = require('./schema-migrations');
 const EMPTY = () => ({updates:[],conversations:{},sends:{},jobs:[]});
 function validate(state, normalize=true) {
   if(!state || !Array.isArray(state.updates) || !state.conversations || typeof state.conversations!=='object' || !state.sends || typeof state.sends!=='object')throw Error('invalid_store');
@@ -24,6 +25,7 @@ function openTransactionStore(config) {
         // transactions use the same order, preventing deploy-time deadlocks.
         const legacy=await client.query('SELECT payload,md5(payload::text) AS hash FROM clinic_state WHERE id=1 FOR UPDATE');
         await relational.initialize(client);
+        await schemaMigrations.apply(client);
         await relational.load(client,validate(legacy.rows[0].payload,false),legacy.rows[0].hash);
         await client.query('COMMIT');
       }catch(error){try{await client.query('ROLLBACK');}catch(_){}throw error;}finally{client.release();}

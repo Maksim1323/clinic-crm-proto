@@ -78,7 +78,7 @@ async function initialize(client){
 }
 async function readMaps(client){const maps={};for(const t of tables){const r=await client.query(`SELECT record_key,payload FROM crm_v2.${t}`);maps[t]=new Map(r.rows.map(x=>[x.record_key,x.payload]));}return maps;}
 async function sync(client,before,after){
- // Remove dependent rows first; there are no cascading deletes or user-data FKs in phase 1.
+ // Remove state keys before inserting replacements; the versioned conversation FK cascades message deletes.
  for(const t of tables){for(const k of before[t].keys())if(!after[t].has(k))await client.query(`DELETE FROM crm_v2.${t} WHERE record_key=$1`,[k]);
   for(const [k,v] of after[t])if(!before[t].has(k)||!isDeepStrictEqual(before[t].get(k),v))await client.query(`INSERT INTO crm_v2.${t} (record_key,payload) VALUES ($1,$2::jsonb) ON CONFLICT (record_key) DO UPDATE SET payload=EXCLUDED.payload`,[k,JSON.stringify(v)]);
  }

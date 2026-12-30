@@ -1,6 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg');
 const {openTransactionStore}=require('../src/storage/transaction-store');
+const relational=require('../src/storage/relational-state');
 const url=process.env.TEST_MIGRATION_DATABASE_URL;
 const config={databaseUrl:url};
 const initial={updates:[11,12],sends:{send1:{status:'pending',chatId:'42'}},jobs:[{id:'job',stage:'queued',chatId:'42'}],
@@ -32,6 +33,36 @@ test('PostgreSQL: перенос каждой сущности, исходная
  const restarted=openTransactionStore(config);await new Promise(r=>setTimeout(r,100));
  try{await live.query('SELECT * FROM crm_v2.tasks');await live.query('COMMIT');}catch(e){await live.query('ROLLBACK');throw e;}finally{live.release();}
  await restarted.ready;assert.deepEqual(await restarted.transact(s=>structuredClone(s)),result);await restarted.close();
+});
+
+test('PostgreSQL: версия схемы, внешние ключи и уникальные индексы ядра применяются и проверяются',{skip:!url},async t=>{
+ const pool=new Pool({connectionString:url});await reset(pool);const store=openTransactionStore(config);t.after(async()=>{await store.close();await pool.end();});await store.ready;
+ const versions=await pool.query('SELECT version,name,checksum FROM crm_v2.schema_migrations ORDER BY version');assert.equal(versions.rowCount,1);assert.equal(versions.rows[0].version,1);assert.equal(versions.rows[0].name,'messages-reference-existing-conversation');assert.match(versions.rows[0].checksum,/^[a-f0-9]{64}$/);
+ const foreignKey=await pool.query("SELECT convalidated,confdeltype FROM pg_constraint WHERE conrelid='crm_v2.messages'::regclass AND conname='crm_messages_conversation_fk'");assert.equal(foreignKey.rowCount,1);assert.equal(foreignKey.rows[0].convalidated,true);assert.equal(foreignKey.rows[0].confdeltype,'c');
+ const indexes=await pool.query("SELECT index_class.relname AS name,index_data.indisunique AS unique,array(SELECT pg_get_indexdef(index_data.indexrelid,n,true) FROM generate_series(1,index_data.indnkeyatts) n ORDER BY n) AS columns FROM pg_index index_data JOIN pg_class index_class ON index_class.oid=index_data.indexrelid JOIN pg_namespace index_schema ON index_schema.oid=index_class.relnamespace WHERE index_schema.nspname='crm_v2' AND index_class.relname=ANY($1::text[])",[['crm_patients_kind_entity_uidx','crm_messages_conversation_sequence_uidx']]);
+ const byName=new Map(indexes.rows.map(row=>[row.name,row]));assert.equal(byName.get('crm_patients_kind_entity_uidx').unique,true);assert.deepEqual(byName.get('crm_patients_kind_entity_uidx').columns,['kind','entity_id']);assert.equal(byName.get('crm_messages_conversation_sequence_uidx').unique,true);assert.deepEqual(byName.get('crm_messages_conversation_sequence_uidx').columns,['conversation_id','sequence_num']);
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  await client.query('SAVEPOINT duplicate_patient');await client.query('INSERT INTO crm_v2.patients(record_key,payload) VALUES($1,$2::jsonb)',['["manual","collision"]','{}']);
+  await assert.rejects(client.query('INSERT INTO crm_v2.patients(record_key,payload) VALUES($1,$2::jsonb)',['[ "manual", "collision" ]','{}']),error=>error.code==='23505');await client.query('ROLLBACK TO SAVEPOINT duplicate_patient');
+  await client.query('SAVEPOINT orphan_message');
+  await assert.rejects(client.query('INSERT INTO crm_v2.messages(record_key,payload) VALUES($1,$2::jsonb)',['["missing",0]','{}']),error=>error.code==='23503');await client.query('ROLLBACK TO SAVEPOINT orphan_message');
+  await client.query('SAVEPOINT duplicate_message_order');await client.query('INSERT INTO crm_v2.messages(record_key,payload) VALUES($1,$2::jsonb)',['["42",3]','{}']);
+  await assert.rejects(client.query('INSERT INTO crm_v2.messages(record_key,payload) VALUES($1,$2::jsonb)',['[ "42", "3" ]','{}']),error=>error.code==='23505');await client.query('ROLLBACK TO SAVEPOINT duplicate_message_order');
+  await client.query('DELETE FROM crm_v2.conversations WHERE record_key=$1',['42']);const cascaded=await client.query('SELECT count(*)::int AS count FROM crm_v2.messages WHERE conversation_id=$1',['42']);assert.equal(cascaded.rows[0].count,0);
+ }finally{await client.query('ROLLBACK').catch(()=>{});client.release();}
+});
+
+test('PostgreSQL: versioned FK migration fails closed on pre-existing orphan rows',{skip:!url},async t=>{
+ const pool=new Pool({connectionString:url});await reset(pool);const setup=await pool.connect();
+ try{await setup.query('BEGIN');await relational.initialize(setup);await setup.query('COMMIT');}
+ catch(error){await setup.query('ROLLBACK').catch(()=>{});throw error;}finally{setup.release();}
+ await pool.query('INSERT INTO crm_v2.messages(record_key,payload) VALUES($1,$2::jsonb)',['["orphan",0]','{}']);
+ const store=openTransactionStore(config);t.after(async()=>{await store.close();await pool.end();});await assert.rejects(store.ready);
+ assert.deepEqual((await pool.query('SELECT payload FROM clinic_state WHERE id=1')).rows[0].payload,initial);
+ assert.equal((await pool.query("SELECT count(*)::int AS count FROM crm_v2.messages WHERE conversation_id='orphan'")).rows[0].count,1);
+ assert.equal((await pool.query("SELECT to_regclass('crm_v2.schema_migrations') AS table_name")).rows[0].table_name,null);
 });
 
 test('PostgreSQL: ошибка миграции и отказ записи не портят исходные данные',{skip:!url},async t=>{
