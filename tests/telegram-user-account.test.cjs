@@ -44,7 +44,7 @@ test('MTProto session, update cursor and peer access hashes persist without pers
  assert.deepEqual(statuses.at(-1),{state:'ready',issue:''});await account.close();assert.equal(instance.destroyed,true);assert.equal(account.isReady(),false);
 });
 
-test('a Bot API-style identity is rejected even with valid MTProto credentials',async()=>{
+test('a bot identity is rejected even with valid MTProto credentials',async()=>{
  const bot=createTelegramUser(credentials,{createSession:()=>new FakeSession(),createClient:(...args)=>{const client=new FakeClient(...args);client.getMe=async()=>({id:999,bot:true});return client;},NewMessage:class NewMessage{}});
  await assert.rejects(bot.start(),/telegram_user_connection_failed/);assert.equal(bot.isReady(),false);await bot.close();
 });

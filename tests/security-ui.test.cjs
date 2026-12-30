@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
-const { createServer } = require('./test-server.cjs');
+const { createServer } = require('./telegram-user-test-support.cjs');
 
 test('CSP enforces script-src without inline handlers; manual-card form payload stays text', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-xss-test-'));

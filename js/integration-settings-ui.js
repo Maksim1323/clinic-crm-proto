@@ -1,7 +1,7 @@
 'use strict';
 (() => {
  const el=id=>document.getElementById(id),root=el('crm-integrations-modal');
- let version=0,request=0,busy=false,tenantMode=false,clearSecrets=new Set(),saved=null,aiDraft=null;
+ let version=0,request=0,busy=false,clearSecrets=new Set(),saved=null,aiDraft=null;
  const aiProviders={
   gemini:{secretField:'geminiApiKey',configuredField:'geminiApiKeyConfigured',secretLabel:'Gemini API key',modelField:'geminiModel',modelLabel:'Модель Gemini',modelMaxLength:80,modelPlaceholder:'gemini-2.5-flash',requirements:'Для Gemini укажите название модели. API key обязателен для автоответа.'},
   gigachat:{secretField:'gigachatAuthKey',configuredField:'gigachatAuthKeyConfigured',secretLabel:'GigaChat Auth key',modelField:'gigachatModel',modelLabel:'Модель GigaChat',modelMaxLength:160,modelPlaceholder:'GigaChat',requirements:'Для GigaChat укажите модель и область доступа. Auth key обязателен для автоответа.'},
@@ -27,9 +27,8 @@
   Object.values(secretHints).forEach(setId=>set(setId,''));set('integration-ai-key-hint','');el('integration-ai-key').placeholder='';
   el('integration-ai-scope-field').hidden=true;el('integration-ai-base-url-field').hidden=true;
   el('integration-ai-key-label').textContent='API key';el('integration-ai-model-label').textContent='Модель ИИ';
-  clearSecrets.clear();aiDraft=null;tenantMode=false;
+  clearSecrets.clear();aiDraft=null;
   document.querySelectorAll('[data-integration-channel]').forEach(node=>{node.hidden=false;});
-  el('integration-tenant-note').hidden=true;el('integration-ai-jobs').hidden=true;el('integration-ai-jobs-list').textContent='';
  }
  function secretState(data){
   for(const [path,id] of Object.entries(secretInputs)){
@@ -70,9 +69,8 @@
   set('integration-ai-requirements',provider.requirements);updateAiSecretState();
  }
  function fill(data){
-  saved=data;version=data.version;clearSecrets.clear();tenantMode=data.source==='tenant';
-  document.querySelectorAll('[data-integration-channel]').forEach(node=>{node.hidden=tenantMode;});
-  el('integration-tenant-note').hidden=!tenantMode;el('integration-ai-jobs').hidden=!tenantMode;
+  saved=data;version=data.version;clearSecrets.clear();
+  document.querySelectorAll('[data-integration-channel]').forEach(node=>{node.hidden=false;});
   aiDraft=makeAiDraft(data.ai);el('integration-ai-provider').value=aiDraft.provider;renderAiProvider(aiDraft.provider);
   const c=data.channels;
   el('integration-telegram-enabled').checked=c.telegram.enabled;el('integration-telegram-id').value=c.telegram.apiId;
@@ -83,35 +81,9 @@
   secretState(data);
   el('integration-save').disabled=busy||!data.encryptionReady;
   if(!data.encryptionReady){set('integration-key-status','Для защищённого сохранения владелец сервиса должен один раз задать в Render INTEGRATION_SECRETS_KEY из 64 шестнадцатеричных символов и перезапустить Web Service. DATABASE_URL — отдельная инфраструктурная настройка PostgreSQL.');}
-  else set('integration-key-status',data.source==='tenant'?'Ключ ИИ зашифрован отдельно для этой клиники. Секретное значение не возвращается в браузер.':data.source==='crm'?'Секреты хранятся в зашифрованном виде в CRM. Секретные поля скрыты.':data.source==='restore-drill'?'Интеграции отключены для изолированной тренировки восстановления. Сохраните проверенные настройки в CRM, чтобы включить их.':'Сейчас используются настройки окружения. После первого сохранения настройки будут храниться в CRM в зашифрованном виде.');
+  else set('integration-key-status',data.source==='crm'?'Секреты хранятся в зашифрованном виде в CRM. Секретные поля скрыты.':data.source==='restore-drill'?'Интеграции отключены для изолированной тренировки восстановления. Сохраните проверенные настройки в CRM, чтобы включить их.':'Сейчас используются настройки окружения. После первого сохранения настройки будут храниться в CRM в зашифрованном виде.');
   set('integration-result','');set('integration-error','');
  }
- async function loadTenantAiJobs(){
-  const list=el('integration-ai-jobs-list');list.replaceChildren();if(!tenantMode)return;
-  try{
-   const data=await window.crmApi('/api/manage/ai-jobs'),items=Array.isArray(data.items)?data.items:[];
-   if(!items.length){const empty=document.createElement('p');empty.textContent='Нет отправок, ожидающих ручной проверки.';list.append(empty);return;}
-   for(const item of items){
-    const row=document.createElement('div');row.style.cssText='border-top:1px solid #e2e8f0;padding:10px 0';
-    const info=document.createElement('p'),status=({unknown:'Результат неизвестен',failed:'Отправка отклонена',dead_letter:'Задание в dead-letter'})[item.status]||item.status;
-    info.textContent=[status,item.chatId?'диалог '+item.chatId:'',item.reason||item.failureCode||''].filter(Boolean).join(' · ');row.append(info);
-    if(item.canReconcile){
-     const sent=document.createElement('button');sent.type='button';sent.className='badge';sent.textContent='Проверено: отправлено';sent.dataset.tenantAiJob=item.id;sent.dataset.tenantAiOutcome='sent';
-     row.append(sent);
-     if(item.canRetry){const notSent=document.createElement('button');notSent.type='button';notSent.className='badge';notSent.textContent='Проверено: не отправлено — повторить';notSent.dataset.tenantAiJob=item.id;notSent.dataset.tenantAiOutcome='not_sent';row.append(notSent);}
-    }
-    list.append(row);
-   }
-  }catch(e){const error=document.createElement('p');error.setAttribute('role','alert');error.textContent=e.message||'Не удалось загрузить очередь проверки.';list.append(error);}
- }
- root.addEventListener('click',async event=>{
-  const button=event.target.closest('[data-tenant-ai-job]');if(!button||!tenantMode||busy)return;
-  const outcome=button.dataset.tenantAiOutcome;
-  const confirmed=window.confirm(outcome==='sent'?'Подтверждаете, что ответ точно появился в Telegram?':'Подтверждаете, что ответа точно нет в Telegram? После этого CRM повторит отправку.');
-  if(!confirmed)return;button.disabled=true;
-  try{await window.crmApi('/api/manage/ai-jobs/'+encodeURIComponent(button.dataset.tenantAiJob)+'/reconcile','POST',outcome==='sent'?{outcome:'sent',confirmSent:true}:{outcome:'not_sent',confirmNotSent:true});set('integration-result',outcome==='sent'?'Отправка сверена как доставленная.':'Повтор безопасной отправки поставлен в очередь.');await loadTenantAiJobs();}
-  catch(e){set('integration-error',e.message);button.disabled=false;}
- });
  function inputSettings(){
   captureAiProvider();
   const ai={provider:aiDraft.provider,
@@ -125,8 +97,7 @@
    gmail:{enabled:el('integration-gmail-enabled').checked,address:el('integration-gmail-address').value,clientId:el('integration-gmail-client').value,clientSecret:el('integration-gmail-secret').value,refreshToken:el('integration-gmail-refresh').value},
    mailru:{enabled:el('integration-mailru-enabled').checked,address:el('integration-mailru-address').value,appPassword:el('integration-mailru-password').value}
   };
-  if(tenantMode)for(const values of Object.values(channels))for(const field of Object.keys(values))values[field]=field==='enabled'?false:'';
-  return {ai,channels,clearSecrets:tenantMode?[]:[...clearSecrets]};
+  return {ai,channels,clearSecrets:[...clearSecrets]};
  }
  el('integration-ai-provider').addEventListener('change',()=>{captureAiProvider();renderAiProvider(el('integration-ai-provider').value);});
  el('integration-ai-key').addEventListener('input',()=>{
@@ -139,7 +110,7 @@
  window.crmOpenIntegrations=async function(){
   if(window.crmUser?.role!=='manager'){return;}
   const id=++request;busy=true;resetFields();el('integration-save').disabled=true;set('integration-error','');set('integration-result','Загрузка…');root.classList.add('open');
-  try{const data=await window.crmApi('/api/manage/integrations');if(id!==request)return;fill(data.current);await loadTenantAiJobs();}
+  try{const data=await window.crmApi('/api/manage/integrations');if(id!==request)return;fill(data.current);}
   catch(e){if(id===request){set('integration-result','');set('integration-error',e.message);}}
   finally{if(id===request){busy=false;el('integration-save').disabled=!saved?.encryptionReady;}}
  };
@@ -149,7 +120,7 @@
   busy=true;button.disabled=true;set('integration-error','');set('integration-result','Сохраняем…');
   try{
    const result=await window.crmApi('/api/manage/integrations','PUT',{expectedVersion:version,settings:inputSettings()});
-   if(id!==request)return;resetFields();fill(result.current);await loadTenantAiJobs();if(window.crmRefreshChannelStatus)await window.crmRefreshChannelStatus();set('integration-result','Сохранено.');await window.crmSaved(button);
+   if(id!==request)return;resetFields();fill(result.current);if(window.crmRefreshChannelStatus)await window.crmRefreshChannelStatus();set('integration-result','Сохранено.');await window.crmSaved(button);
   }catch(e){if(id===request){set('integration-result','');set('integration-error',e.message);}}
   finally{if(id===request){busy=false;button.disabled=!saved?.encryptionReady;}}
  };

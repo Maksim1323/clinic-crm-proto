@@ -1,14 +1,14 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('./test-server.cjs');const helper=require('../src/workflow/staff-assistant');
-const key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters',route='/api/assistant/command';
+const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');const helper=require('../src/workflow/staff-assistant');
+const key='setup-token-at-least-24-characters',route='/api/assistant/command';
 async function harness(t,override,envOverride={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-assist-')),calls=[];let telegramSent=0;
- const fetchMock=async(url,opt)=>{if(override){const r=await override(url,opt);if(r!==undefined)return r;}if(url.includes('sendMessage')){telegramSent++;return {ok:true,json:async()=>({ok:true,result:{message_id:10}})};}if(url.includes('generateContent')){const body=JSON.parse(opt.body);calls.push(body);const task=body.systemInstruction.parts[0].text.includes('needsAction');const content=task?{needsAction:true,title:'Уточнить удобное время'}:{summary:'Пациент уточняет удобное время. Проверьте переписку.'};return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify(content)}]}}]})};}throw Error('unexpected fetch');};
- const env={ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook,TELEGRAM_BOT_TOKEN:'fake',GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'false',...envOverride};const app=createServer({env,fetch:fetchMock,dataFile:path.join(dir,'state.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const root='http://127.0.0.1:'+app.address().port;
+ const fetchMock=async(url,opt)=>{if(override){const r=await override(url,opt);if(r!==undefined)return r;}if(url.includes('sendMessage')){telegramSent++;return {ok:true,json:async()=>({id:10})};}if(url.includes('generateContent')){const body=JSON.parse(opt.body);calls.push(body);const task=body.systemInstruction.parts[0].text.includes('needsAction');const content=task?{needsAction:true,title:'Уточнить удобное время'}:{summary:'Пациент уточняет удобное время. Проверьте переписку.'};return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify(content)}]}}]})};}throw Error('unexpected fetch');};
+ const env={ADMIN_TOKEN:key,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'false',...envOverride};const app=createServer({env,fetch:fetchMock,dataFile:path.join(dir,'state.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const root='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const r=await fetch(root+url,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return [r.status,await r.json()];}
  const [,b]=await req('/api/auth/bootstrap','POST',{login:'manager',name:'Руководитель',password:'Strongpass123456',setupToken:key});const [,u]=await req('/api/manage/staff','POST',{login:'admin',name:'Администратор',password:'Strongpass123456',role:'administrator'},b.token);const [,login]=await req('/api/auth/login','POST',{login:'admin',password:'Strongpass123456'});
- async function incoming(n,text,chat=42){const r=await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':hook},body:JSON.stringify({update_id:n,message:{message_id:n,chat:{id:chat,type:'private'},text}})});assert.equal(r.status,200);}
+ async function incoming(n,text,chat=42){const r=await receiveTelegramMessage(root,{peerId:chat,messageId:n,text:text});assert.equal(r.status,200);}
  return {req,boss:b.token,bossId:b.user.id,admin:login.token,adminId:u.user.id,incoming,calls,getTelegramSent:()=>telegramSent};
 }
 function command(text,chatId='42'){return {text,chatId};}
@@ -38,7 +38,7 @@ test('Предложение устаревает при новом сообще
 });
 
 test('Сводка не возвращается, если переписка изменилась во время генерации',async t=>{
- let release,entered;const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);const h=await harness(t,async url=>{if(url.includes('generateContent')){entered();await gate;return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({summary:'Устаревшая сводка'})}]}}]})};}});t.after(()=>release());await h.incoming(1,'Вопрос');const running=h.req(route,'POST',command('Кратко перескажи переписку'),h.admin);await started;await h.incoming(2,'Новый вопрос');release();const [status,result]=await running;assert.equal(status,409);assert(!result.summary);
+ let release,entered;const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);const h=await harness(t,async(url,opt)=>{if(url.includes('generateContent')&&JSON.parse(opt.body).systemInstruction.parts[0].text.includes('Ты помощник сотрудника CRM')){entered();await gate;return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({summary:'Устаревшая сводка'})}]}}]})};}});t.after(()=>release());await h.incoming(1,'Вопрос');const running=h.req(route,'POST',command('Кратко перескажи переписку'),h.admin);await started;await h.incoming(2,'Новый вопрос');release();const [status,result]=await running;assert.equal(status,409);assert(!result.summary);
 });
 
 test('Отключение сотрудника во время генерации не выдаёт предложение',async t=>{

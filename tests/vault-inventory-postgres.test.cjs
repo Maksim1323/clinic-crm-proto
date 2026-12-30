@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{spawnSync}=require('node:child_process'),{createServer}=require('./test-server.cjs');const url=process.env.TEST_VAULT_INVENTORY_DATABASE_URL;
+const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{spawnSync}=require('node:child_process'),{createServer}=require('./telegram-user-test-support.cjs');const url=process.env.TEST_VAULT_INVENTORY_DATABASE_URL;
 test('read-only vault inventory reports counts without exposing values',{skip:!url},async t=>{
  assert.equal(new URL(url).href,'postgresql://user@127.0.0.1:55439/crm_vault_inventory_test');const pool=new Pool({connectionString:url});t.after(()=>pool.end());const check=(await pool.query("SELECT to_regclass('public.clinic_state') existing,to_regnamespace('crm_v2') schema")).rows[0];assert.equal(check.existing,null);assert.equal(check.schema,null);
  const env={DATABASE_URL:url,ADMIN_TOKEN:'setup-token-at-least-24-characters',STAFF_PASSWORD_VAULT_KEY:'ab'.repeat(32)},app=createServer({env});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>app.close(r)));const root='http://127.0.0.1:'+app.address().port;

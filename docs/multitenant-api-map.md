@@ -1,54 +1,33 @@
-# Карта серверной изоляции: этапы 1–2
+# Карта многоклинического режима: текущее состояние
 
-**Исторический плановый снимок (`f802e5d`), не текущий inventory.** TEN-01/TEN-02 после него подключили explicit tenant startup, регистрацию и clinic-name login; фактический `/health` и API описываются текущими тестами. Остальные требования и риски этой карты сохраняют ценность для TEN-03 и дальнейшей приёмки; отдельная база и рабочий сервис здесь не проверялись.
+## Статус: ограниченный tenant storage, не production-ready
 
-В указанном снимке `src/server.js` создавал `createServer()` без tenant-зависимостей. База сайта не осматривалась напрямую; выводы о таблицах — по коду, а не подтверждение структуры реальной БД. В том снимке `/health` отвечал `test-only` и `postgres`; новое tenant-хранилище ещё не было подключено к обычному запуску.
+Штатный сервер выбирает `legacy` или `tenant` только через явный `CRM_STORAGE_MODE`. Tenant mode использует `DATABASE_URL` и точное `TENANT_DATABASE_NAME`, проверяет существующую `crm_tenant` схему read-only и не выполняет DDL при запуске. Регистрация/clinic-name login работают в tenant storage, но самостоятельная регистрация не подтверждает владение клиникой. Реальная PostgreSQL/staging-приёмка не проведена.
 
-## Данные и зависимости
+## Контекст данных
 
-| Узел | Текущее поведение | Необходимое изменение |
+| Область | Одноклинический runtime | Tenant runtime |
 |---|---|---|
-| `public.clinic_state` | Одна строка JSON и общая блокировка для всего приложения | Не использовать в tenant-режиме; отдельная база, запрет случайного открытия старого хранилища |
-| `crm_v2` | `migration_meta`, `migration_backup`, `roles`, `patients`, `conversations`, `messages`, `tasks`, `users`, `card_view_settings`, `audit_events`, `state_parts`; зеркало одной клиники | Не использовать как tenant-хранилище: в ключах нет организации |
-| `crm_tenant` | Предварительные `schema_version`, `organizations`, `logins`, `sessions`; `bots` и `bot_schema_version` отдельно; ничего не создаётся обычным запуском | Интеграция, проверка схемы и транзакций на отдельной PostgreSQL; модели и ограничения должны быть проверены до включения |
-| `crm_org_experiment` | Только локальный эксперимент, удалённая база запрещена | Не отключать защиту и не применять к Render |
-| `organizations.payload` | Один JSON-документ и блокировка на клинику; сотрудники, карточки, задачи, аудит, диалоги, настройки и работающие задания внутри | Может быть начальным механизмом для ограниченного запуска; требует лимитов, проверки целостности, оптимизации и плана перехода на нормализованные tenant-таблицы. Это не RLS и не масштабируемость по умолчанию |
-| `logins`/`sessions` | Глобальный уникальный логин и хеш сессии; указатель на организацию; повторная проверка внутри её транзакции | Проверить конкурентные регистрации, отзыв и редактирование сотрудников; ограничение входа должно работать между экземплярами |
-| `src/config.js`, `integrations/*` | Обычный одноклинический сервис использует один пользовательский Telegram-аккаунт через MTProto и общий конфиг ИИ | Tenant-режим блокирует глобальную MTProto-сессию и process-level Bot API-конфигурацию. Отдельный TEN-04/05 registry поддерживает только manager-owned Bot API webhook и inbound routing; outbound и AI jobs остаются отключены. |
-| `src/security/backup.js`, `scripts/check-storage.js` | Ориентированы на старое одноклиническое состояние | Не считать их резервированием/проверкой новой БД; нужны отдельные подходы и восстановление |
-| Браузерные сессии | `sessionStorage` содержит сессию и черновики; Excel с доступами формируется в браузере из manager-only API | Проверять доступ к экспорту на сервере, исключить секреты и чужую клинику; XSS остаётся риском |
+| Storage | Legacy transaction store / PostgreSQL | `tenantStore.transactByToken`; unscoped `transact()` запрещён |
+| Auth | Bootstrap и личные сессии одной клиники | Глобальный индекс логина, session-derived organization scope, clinic-name login |
+| CRM records | Пациенты, задачи, сотрудники, аудит и переписки в одном состоянии | Те же CRM сущности доступны только внутри организации из серверной сессии |
+| Интеграции | Сохранённые настройки каналов и выбранного AI provider | Общие интеграции закрыты; global provider secrets не наследуются |
+| Telegram | Обычный пользовательский аккаунт через MTProto, один instance/session | MTProto session отклоняется; Telegram Bot API registry/webhook удалены; ingress/egress отсутствуют |
+| AI automation | Одноклиническая очередь и auto-reply на настроенном канале | Tenant AI worker/scheduler удалены вместе с Bot API транспортом; auto-reply недоступен |
+| Shared schedule | Legacy external schedule API | Общие demo/external-schedule routes закрыты |
 
-## HTTP API в `src/app.js`
+## Основные API границы
 
-`tx` в текущем сервере открывает общее состояние и разрешает пользователя в нём. `testOrganizations` — отдельный экспериментальный путь, не production-подключение. До замены контекста **все перечисленные ниже данные на сайте остаются одноклиническими**.
+- `/api/auth/register`, `/api/auth/login`, `/api/auth/status` — tenant registration/login/status доступны только при explicit tenant mode; регистрация не удостоверяет владение клиникой. `/api/auth/bootstrap` остаётся закрыт в tenant mode.
+- `/api/manual`, `/api/patients/search`, `/api/manage/staff*`, `/api/manage/staff-credentials`, `/api/manage/audit`, `/api/manage/ai-settings` и другие CRM routes выполняются в контексте активной tenant session. Чужой `tenant_id`, `clinic_id` или известный foreign resource ID не выбирает организацию.
+- `/api/manage/integrations`, `/api/external-schedule*` и tenant AI assistant/chat automation остаются недоступны в tenant mode.
+- Telegram conversation data доступна только в scope активной сессии. Новые Telegram updates не поступают в tenant mode, а `/api/telegram/webhook` и `/api/setup-webhook` не реализованы; Bot API settings fail closed при startup. Tenant mode не принимает global MTProto session.
+- VK/WhatsApp callbacks остаются отдельными provider routes в одноклиническом runtime; это не Telegram endpoints.
 
-| Маршруты и зависимости | Текущая обработка | Требование для этапа 2 |
-|---|---|---|
-| `GET /health`, `GET /api/auth/status` | Глобальный store; auth status проверяет наличие первого управляющего | Отдельная проверка готовности tenant-БД без чтения пользовательских данных; не раскрывать имена и секреты |
-| `/api/auth/bootstrap`, `/api/auth/login`, `/api/auth/register`, `/api/auth/me`, `/api/auth/logout`, `/api/auth/password`, `/api/auth/preferences` | Bootstrap/login общего состояния; регистрация только в эксперименте | Login и сессия из глобального индекса и перепроверка под замком; регистрация атомарна, вход с распределённым rate limit; bootstrap старого режима закрыть |
-| `/api/staff`, `/api/manage/staff`, `/api/manage/staff-credentials`, `/api/manage/staff-batch`, `/api/manage/staff/:id` | `identity`, vault, роли, задачи и аудит внутри одного state | Только `tx` клиники, повторная проверка роли под замком; уникальность логина между клиниками, атомарное изменение/удаление/отзыв, экспорт только своих сотрудников |
-| `/api/manage/audit`, `/api/manage/ai-settings` и `/preview` | Аудит и версии ИИ в state | Данные и версии только клиники; сохранить manager-only операции и контроль версии |
-| `/api/manage/integrations`, `/api/manage/ai-jobs`, `/:jobId/reconcile` | В историческом плане не реализованы | AI provider settings зашифрованы с tenant AAD; очередь и manual reconciliation manager-only, неизвестный send никогда не повторяется без явного подтверждения |
-| `/api/assistant/command`, `/api/assistant/proposals/confirm` | Поиск/задачи в state; внешняя генерация ИИ между двумя транзакциями; предложения ограничены владельцем | Обе транзакции из одной действующей сессии и клиники; защита от смены диалога и роли; контекст провайдера только данной клиники |
-| `/api/patients/search`, `/api/manual`, `/api/manual/import`, `/api/manual/patients/:id`, `/api/manual/tasks/:id` | `patient-search`, `manual-records`, настройки отображения | Поиск, фильтры, ссылки и прямые идентификаторы выполняются только внутри своей клиники; предотвращать создание/изменение чужой записи через известный ID; проверять ответственных |
-| `/api/telegram/conversations`, `/api/telegram/conversations/:id` и `/patient`, `/send`, `/take`, `/resume`, `/assign` | Legacy runtime использует пользовательскую MTProto-сессию; явный tenant runtime использует scoped bot webhook/worker | Только контекст tenant; ручной `send` в tenant mode остаётся закрыт, `resume` требует активный Bot API и настроенный provider, остальные каналы недоступны |
-| `/api/setup-webhook`, `/api/telegram/webhook` | Legacy unscoped Bot API webhook отключён; старые глобальные переменные отклоняются. Tenant mode принимает только `/api/telegram/webhook/<43-char-route>` с серверным registry и per-bot secret, а `/api/setup-webhook` остаётся закрытым. См. [TEN-04/05 + AI-02/03 runbook](tenant-telegram-bots.md). | Не активировать глобальный webhook; tenant callback/worker требуют отдельной PostgreSQL и staging-приёмки. |
-| `/api/telegram/test-bot`, `/test-webhook`, `/uncertain-sends`, `/:requestId/review` | Существуют только при test injection | Не выдавать за production API; не включать эксперимент на Render |
-| Статические файлы и неизвестные API | Отдаются до авторизации / 404 | Не включать пользовательские данные или секреты в статику; неизвестные API закрыты |
+## Очереди и транспорт
 
-## Текущая надстройка TEN-04/05
+Legacy `claimJob`, `generate`, `prepareSend`, `deliver` и `drain` используют одноклинический store/MTProto/AI. Это не tenant queue. `tenant-ai-worker.js`, `tenant-ai-scheduler.js`, bot registry, Bot API adapter и local synthetic tenant runtime удалены. В runtime не осталось tenant Bot API lifecycle, callback, bot schema command или AI send reconciliation API.
 
-Историческая таблица выше предшествует TEN-04/05 и AI-02/03. Текущий код добавляет tenant Bot API webhook/registry и manager-only provider settings; `tenant_id` из webhook body не выбирает организацию. Отдельный tenant worker/scheduler отправляет только автоматические ответы Telegram через активный бот; manual send и другие tenant-каналы закрыты. `GET /api/manage/ai-jobs` и явная manager reconciliation обеспечивают просмотр unknown/dead-letter отправок; неизвестный исход не повторяется автоматически. Bot schema по-прежнему подготавливается вручную через `npm run tenant:bot-schema`, не при старте. Ключи и ограничения — в [runbook](tenant-telegram-bots.md). Реальный PostgreSQL/staging acceptance не проводился.
+## Проверки и оставшиеся требования
 
-## Глобальные фоновые процессы
-
-Legacy `claimJob`, `generate`, `prepareSend`, `deliver` и `drain` используют общий store/MTProto/AI и не являются tenant queue. Tenant mode отдельно использует `tenant-ai-worker.js` и `tenant-ai-scheduler.js` с tenant-scoped transactions, bot binding и ledger. Экспериментальные scheduler/claim/simulation остаются отдельными injected-заглушками и не включаются на Render.
-
-## План реализации этапов 1–2
-
-1. Раздельная пустая PostgreSQL и явная проверяемая инициализация без удаления старой базы. Настройка Render и создание базы требуют участия владельца; пароль/URL в чат не передавать.
-2. Проверка схемы, ограничений и индексов на настоящем PostgreSQL; проверка транзакций при конкурентных операциях и сбоях. Убедиться, что старый `clinic_state` не создан и не открывается в новом режиме.
-3. Переработать фабрику сервера и startup: отдельный explicit tenant-mode, fail-closed при некорректной конфигурации, отсутствие fallback на глобальный state и глобальные MTProto-сессию/worker. До готовности tenant-интеграции такие операции возвращают недоступность, а не имитируют успех.
-4. Провести все маршруты через контекст `transactByToken`, включая поиск, экспорт, настройки, assistant и прямые ID; роли перепроверять при окончательной записи после сетевых запросов. Не полагаться на `clinic_id` от клиента.
-5. Проверить негативные запросы двух клиник, конкурентные изменения, отзыв сессии, ошибки БД и перезапуск; проверить, что обычный сервер не изменился. Поскольку пользователь запретил локальный стенд, инфраструктурные сценарии выполнять на отдельной базе Render с вымышленными данными после подключения и согласованного запуска. Модульные тесты с подставными зависимостями не являются проверкой PostgreSQL или изоляции на сайте.
-6. Включение только после выполнения зависимых этапов и согласованного плана переключения и отката. Переключение `DATABASE_URL` само по себе не приводит к tenant-режиму. При возврате после использования новой базы данные новой БД не окажутся автоматически в старой; нужен отдельный план обслуживания, отправок и webhook.
+`tests/tenant-api-boundary.test.cjs`, `tenant-store-foundation.test.cjs`, `tenant-connection.test.cjs`, `tenant-migration.test.cjs` и штатные auth/UI tests сохраняют проверки session-derived scope, регистрации и CRM isolation. Удалены тесты Bot API, tenant Bot registry/AI workers и локального synthetic tenant server/load-smoke harness. Query doubles не доказывают PostgreSQL SQL/locking, межэкземплярную безопасность, защиту регистрации от abuse, миграцию, backup/restore или безопасность Render. Перед любым публичным использованием нужны отдельный план переключения/rollback, настоящая PostgreSQL/concurrency проверка, staging rehearsal, распределённая защита и независимая production-приёмка.

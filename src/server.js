@@ -14,10 +14,9 @@ const startupMessages={
  tenant_database_url_required:'Для tenant режима задайте DATABASE_URL — PostgreSQL URL выбранной общей базы.',
  tenant_database_name_required:'Для tenant режима задайте TENANT_DATABASE_NAME — точное имя базы из DATABASE_URL.',
  tenant_database_url_not_supported:'Для штатного tenant режима используется DATABASE_URL; TENANT_DATABASE_URL предназначен только для отдельной операции подготовки.',
- legacy_telegram_configuration_removed:'Удалите TELEGRAM_BOT_TOKEN и TELEGRAM_WEBHOOK_SECRET из Environment.',
+ legacy_telegram_configuration_removed:'Удалите устаревшие Telegram Bot API настройки TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_WEBHOOK_BASE_URL и TENANT_BOT_ENCRYPTION_KEY из Environment.',
  tenant_restricted_staff_mode_not_supported:'CRM_STAFF_ACCESS_MODE=restricted пока несовместим с tenant storage.',
- unsafe_tenant_configuration:'Tenant mode не поддерживает глобальную Telegram MTProto-конфигурацию.',
- bot_encryption_key_required:'Для tenant Bot API задайте TENANT_BOT_ENCRYPTION_KEY как 64 шестнадцатеричных символа.'
+ unsafe_tenant_configuration:'Tenant mode не поддерживает глобальную Telegram MTProto-конфигурацию.'
 };
 let server;
 try{server=createRuntimeServer({observability});}

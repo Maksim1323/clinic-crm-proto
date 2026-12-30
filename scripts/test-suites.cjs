@@ -11,7 +11,6 @@ const DATABASE_TESTS=Object.freeze({
  'admin-journey-postgres.test.cjs':['TEST_ADMIN_JOURNEY_DATABASE_URL'],
  'ai-settings-postgres.test.cjs':['TEST_AI_DATABASE_URL'],
  'booking-change-postgres.test.cjs':['TEST_BOOKING_DATABASE_URL'],
- 'experimental-organization-store.test.cjs':['TEST_ORGANIZATION_DATABASE_URL'],
  'identity-postgres.test.cjs':['TEST_ROLES_DATABASE_URL'],
  'manual-postgres.test.cjs':['TEST_MANUAL_DATABASE_URL'],
  'postgres.test.cjs':['TEST_DATABASE_URL'],
@@ -36,17 +35,11 @@ const PROVIDER_TESTS=Object.freeze([
  'integration-smoke-telegram-user.test.cjs',
  'security-integration.test.cjs',
  'telegram-user-account.test.cjs',
- 'telegram-user-routes.test.cjs',
- 'tenant-ai-api.test.cjs',
- 'tenant-ai-provider.test.cjs',
- 'tenant-ai-scheduler.test.cjs',
- 'tenant-ai-ui.test.cjs',
- 'tenant-ai-worker.test.cjs'
+ 'telegram-user-routes.test.cjs'
 ]);
 const DATABASE_ENV_NAMES=Object.freeze([...new Set(Object.values(DATABASE_TESTS).flat())].sort());
 const EXACT_DATABASES=Object.freeze({
  TEST_BOOKING_DATABASE_URL:'crm_booking_test',
- TEST_ORGANIZATION_DATABASE_URL:'crm_org_test',
  TEST_RESTRICTED_POSTGRES_URL:'crm_roles_sandbox',
  TEST_ROLE_READINESS_DATABASE_URL:'crm_role_readiness_test',
  TEST_TENANT_MIGRATION_DATABASE_URL:'crm_tenant_migration_test',

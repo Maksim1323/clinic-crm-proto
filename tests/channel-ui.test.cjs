@@ -4,7 +4,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 
 const jsonResponse=data=>({ok:true,status:200,json:async()=>data});
 test('общий inbox показывает VK как отдельный канал и отправляет ответ сотрудника из CRM',async t=>{

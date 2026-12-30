@@ -29,7 +29,7 @@ test('tenant API resolves scope from session and blocks shared global resources'
  const invalidRegistration=await request(server,'/api/auth/register','POST',{});assert.equal(invalidRegistration.status,400);
  const registration=await request(server,'/api/auth/register','POST',{organizationName:'Новая клиника',login:'new_manager',name:'Новый управляющий',password:'strong-password-123'});assert.equal(registration.status,200);assert.equal(registration.data.user.role,'manager');assert.equal(registration.data.user.login,'new_manager');assert.equal(registration.data.token,'r'.repeat(43));
  const duplicateRegistration=await request(server,'/api/auth/register','POST',{organizationName:'Ещё одна',login:'NEW_MANAGER',name:'Другой управляющий',password:'strong-password-123'});assert.equal(duplicateRegistration.status,409);
- assert.equal((await request(server,'/api/auth/bootstrap','POST',{})).status,403);assert.equal((await request(server,'/api/telegram/webhook','POST',{})).status,503);assert.equal((await request(server,'/api/setup-webhook','POST',{},f.a.token)).status,503);
+ assert.equal((await request(server,'/api/auth/bootstrap','POST',{})).status,403);assert.equal((await request(server,'/api/telegram/webhook','POST',{},f.a.token)).status,404);assert.equal((await request(server,'/api/setup-webhook','POST',{},f.a.token)).status,404);assert.equal((await request(server,'/api/manage/telegram/bot','GET',null,f.a.token)).status,404);
  assert.equal((await request(server,'/api/manual')).status,401);
  const one=await request(server,'/api/manual?tenant_id=other','GET',null,f.a.token),two=await request(server,'/api/manual?tenant_id=other','GET',null,f.b.token);assert.deepEqual(one.data.patients.map(x=>x.id),[f.aid]);assert.deepEqual(two.data.patients.map(x=>x.id),[f.bid]);
  assert.equal((await request(server,'/api/manual/patients/'+f.bid,'PUT',{tenant_id:'other',expectedVersion:1,record:{name:'Попытка',phone:'123',stageNum:1,history:[]}},f.a.token)).status,409);assert.equal(f.b.state.manualPatients[f.bid].name,'Клиника Два');
@@ -54,42 +54,16 @@ test('tenant mode does not create process-wide background worker timers',async()
  try{server=createServer({tenantStore:f.store,env:{}});}finally{global.setInterval=originalSetInterval;}
  try{await server.ready;assert.equal(intervals,0);}finally{server.emit('close');}
 });
-test('tenant mode rejects global bot, global webhook and simulated adapters',()=>{
- const f=fixtures();for(const options of [{tenantStore:f.store,env:{TELEGRAM_BOT_TOKEN:'fake'}},{tenantStore:f.store,env:{TELEGRAM_WEBHOOK_SECRET:'fake'}},{tenantStore:f.store,testStore:{},env:{}},{tenantStore:f.store,testOrganizations:{},env:{}}])assert.throws(()=>createServer(options),/unsafe_tenant_configuration/);
+test('tenant mode rejects global Bot API config and unscoped injected stores',()=>{
+ const f=fixtures();
+ for(const env of [{TELEGRAM_BOT_TOKEN:'fake'},{TELEGRAM_WEBHOOK_SECRET:'fake'}])assert.throws(()=>createServer({tenantStore:f.store,env}),/legacy_telegram_configuration_removed/);
+ assert.throws(()=>createServer({tenantStore:f.store,testStore:{},env:{}}),/unsafe_tenant_configuration/);
+ assert.throws(()=>createServer({tenantStore:f.store,env:{TELEGRAM_API_ID:'123456',TELEGRAM_API_HASH:'a'.repeat(32),TELEGRAM_SESSION:'1'+'b'.repeat(64)}}),/unsafe_tenant_configuration/);
  const ignoresAutoReplyEnv=createServer({tenantStore:f.store,env:{AI_AUTO_REPLY:'false'}});assert.ok(ignoresAutoReplyEnv);ignoresAutoReplyEnv.emit('close');
 });
 test('tenant public registration applies the unauthenticated per-address rate limit',async()=>{
  const f=fixtures(),server=createServer({tenantStore:f.store,env:{}});try{
   for(let i=0;i<10;i++)assert.notEqual((await request(server,'/api/auth/register','POST',{})).status,429);
   assert.equal((await request(server,'/api/auth/register','POST',{})).status,429);
- }finally{server.emit('close');}
-});
-test('tenant bot management API is session-scoped and its signed route ignores tenant IDs in webhook bodies',async()=>{
- const f=fixtures(),calls=[],route='R'.repeat(43),secret='S'.repeat(43),routes=new Map([[route,{clinic:f.a,secret}]]);
- const registry={
-  async ready(){},
-  async statusForToken(token){const clinic=[f.a,f.b].find(x=>x.token===token);if(!clinic)throw Error('unauthorized');return {connected:clinic===f.a,status:clinic===f.a?'active':'not_configured'};},
-  async connectForToken(token,botToken,options){calls.push(['connect',token,botToken,options]);return {connected:true,status:'active'};},
-  async rotateForToken(token,botToken,options){calls.push(['rotate',token,botToken,options]);return {connected:true,status:'active'};},
-  async disconnectForToken(token,options){calls.push(['disconnect',token,options]);return {connected:false,status:'disabled'};},
-  async reconcileForToken(token){calls.push(['reconcile',token]);return {connected:true,status:'active'};},
-  async processWebhook(receivedRoute,receivedSecret,update,processUpdate){const found=routes.get(receivedRoute);if(!found||receivedSecret!==found.secret)throw Error('invalid_webhook');const next=structuredClone(found.clinic.state),result=processUpdate(next,update,{organizationId:'org_'+'a'.repeat(32),botId:'123456',botRevision:1,botStatus:'active',routeStatus:'active',routeId:receivedRoute});found.clinic.state=next;return result;}
- };
- const server=createServer({tenantStore:f.store,tenantBotRegistry:registry,env:{}});try{
-  assert.equal((await request(server,'/api/manage/telegram/bot')).status,401);
-  assert.deepEqual((await request(server,'/api/manage/telegram/bot','GET',null,f.a.token)).data,{connected:true,status:'active'});
-  const invalid=await request(server,'/api/manage/telegram/bot','POST',{botToken:'123456:'+'a'.repeat(35),organizationId:f.bid},f.a.token);assert.equal(invalid.status,400);assert.equal(calls.length,0);
-  assert.equal((await request(server,'/api/manage/telegram/bot','POST',{botToken:'123456:'+'a'.repeat(35),replaceExistingWebhook:true},f.a.token)).status,200);
-  assert.deepEqual(calls[0],['connect',f.a.token,'123456:'+'a'.repeat(35),{replaceExistingWebhook:true}]);
-  assert.equal((await request(server,'/api/manage/telegram/bot/rotate','POST',{botToken:'123456:'+'b'.repeat(35)},f.a.token)).status,200);
-  assert.equal(calls[1][0],'rotate');
-  assert.equal((await request(server,'/api/manage/telegram/bot/reconcile','POST',{},f.a.token)).status,200);
-  assert.equal((await request(server,'/api/manage/telegram/bot','DELETE',{},f.a.token)).status,200);
-  const update={update_id:987,message:{message_id:987,chat:{id:333,type:'private'},text:'Синтетический входящий запрос'},organizationId:f.bid};
-  assert.equal((await request(server,'/api/telegram/webhook/'+route,'POST',update,'',{'x-telegram-bot-api-secret-token':'wrong'})).status,403);
-  assert.equal((await request(server,'/api/telegram/webhook/'+route,'POST',update,'',{'x-telegram-bot-api-secret-token':secret})).status,200);
-  assert(f.a.state.conversations['333']);assert.equal(f.b.state.conversations['333'],undefined);assert.equal(f.a.state.conversations['333'].messages.at(-1).text,'Синтетический входящий запрос');assert(f.a.state.jobs.some(job=>job.tenantId==='org_'+'a'.repeat(32)&&job.kind==='notice'&&job.stage==='queued'),'tenant webhook jobs must carry server-resolved organization scope');
-  assert.equal((await request(server,'/api/telegram/webhook/'+route,'GET')).status,405);
-  assert(!JSON.stringify((await request(server,'/api/manage/telegram/bot','GET',null,f.a.token)).data).includes('123456:'+'a'.repeat(35)));
  }finally{server.emit('close');}
 });

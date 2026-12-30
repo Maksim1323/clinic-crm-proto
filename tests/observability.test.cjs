@@ -58,7 +58,7 @@ async function listen(server){await server.ready;await new Promise((resolve,reje
  assert.match(prometheus,/clinic_crm_ai_queue_age_ms\{worker="legacy",quantile="0\.95"\} 21/);
  assert.match(prometheus,/clinic_crm_db_lock_wait_ms\{storage="legacy",quantile="0\.95"\} 6/);
  for(const alert of ['api_latency_p95','api_errors_5m','ai_latency_p95','provider_errors_5m','queue_age','db_lock_wait_p95'])assert.match(prometheus,new RegExp(`clinic_crm_alert_active\\{alert="${alert}"\\} 1`));
- assert(!prometheus.includes('Synthetic Patient Name'));assert.equal(classifyRequestRoute('/api/telegram/webhook/synthetic-secret-path'),'webhook');
+ assert(!prometheus.includes('Synthetic Patient Name'));assert.equal(classifyRequestRoute('/api/whatsapp/webhook/synthetic-secret-path'),'webhook');
  assert.equal(classifyRequestRoute('/api/auth/login'),'auth');assert.equal(classifyRequestRoute('/metrics'),'metrics');
  assert.throws(()=>createObservability({env:{CRM_METRICS_TOKEN:'too-short'}}),/observability_metrics_token_too_short/);
 });

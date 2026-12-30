@@ -86,17 +86,10 @@ function createTenantStore(pool){
    await syncIndexes(c,id,{logins:[],sessions:[]},after);
   });
  }
- async function transact(id,fn,{botBinding=null}={}){
+ async function transact(id,fn){
   if(!ORG.test(id)||typeof fn!=='function')throw Error('invalid_organization');
-  if(botBinding!==null&&(!botBinding||!/^\d{5,15}$/.test(botBinding.botId)||!Number.isSafeInteger(botBinding.revision)||botBinding.revision<1))throw Error('invalid_tenant_worker_scope');
   return transaction(pool,async c=>{
    const r=await lockQuery(c,'SELECT name,payload FROM crm_tenant.organizations WHERE id=$1 FOR UPDATE',[id]);if(r.rowCount!==1)throw Error('organization_not_found');
-   let bot=null;
-   if(botBinding){
-    const current=await lockQuery(c,"SELECT bot_id,revision,status FROM crm_tenant.bots WHERE organization_id=$1 FOR SHARE",[id]);
-    if(current.rowCount!==1||current.rows[0].bot_id!==botBinding.botId||Number(current.rows[0].revision)!==botBinding.revision||current.rows[0].status!=='active')throw Error('tenant_ai_bot_changed');
-    bot={botId:current.rows[0].bot_id,revision:Number(current.rows[0].revision)};
-   }
    const state=validState(r.rows[0].payload);
    const exact=await c.query('SELECT payload=$2::jsonb AS same FROM crm_tenant.organizations WHERE id=$1',[id,JSON.stringify(state)]);
    if(exact.rowCount!==1||exact.rows[0].same!==true)throw Error('tenant_roundtrip_mismatch');
@@ -104,7 +97,7 @@ function createTenantStore(pool){
    // exact until after its PostgreSQL round-trip check, then expose an empty
    // queue to tenant handlers without mutating an otherwise-read-only request.
    if(state.jobs===undefined)state.jobs=[];
-   const beforeState=structuredClone(state),before=indexes(state),scope={organizationId:id,organizationName:r.rows[0].name,bot};
+   const beforeState=structuredClone(state),before=indexes(state),scope={organizationId:id,organizationName:r.rows[0].name};
    const value=fn(state,r.rows[0].name,scope);if(value&&typeof value.then==='function')throw Error('async_transaction_forbidden');
    const after=indexes(state);
    if(isDeepStrictEqual(state,beforeState))return value;
@@ -118,15 +111,6 @@ function createTenantStore(pool){
   const found=await pool.query('SELECT organization_id,user_id FROM crm_tenant.sessions WHERE token_hash=$1',[identity.hash(token)]);
   if(found.rowCount!==1)throw Error('unauthorized');const {organization_id:id,user_id:uid}=found.rows[0];
   return transact(id,(state,_name,scope)=>{const user=identity.resolve(state,token);if(!user||user.id!==uid)throw Error('unauthorized');return fn(state,user,scope);});
- }
- async function transactForWorker(organizationId,fn,botBinding=null){
-  if(!ORG.test(organizationId)||typeof fn!=='function')throw Error('invalid_tenant_worker_scope');
-  return transact(organizationId,fn,{botBinding});
- }
- async function pendingOrganizations(after='',limit=100){
-  if(typeof after!=='string'||(after&&!ORG.test(after))||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('invalid_tenant_job_scan');
-  const result=await pool.query("SELECT o.id FROM crm_tenant.organizations o WHERE o.id>$1 AND EXISTS (SELECT 1 FROM crm_tenant.bots b WHERE b.organization_id=o.id AND b.status='active') AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(o.payload->'jobs')='array' THEN o.payload->'jobs' ELSE '[]'::jsonb END) AS jobs(job) WHERE jobs.job->>'tenantId'=o.id AND jobs.job->>'stage' IN ('queued','generating','sending')) ORDER BY o.id LIMIT $2",[after,limit]);
-  return result.rows.map(row=>row.id);
  }
  async function register(data){
 
@@ -154,6 +138,6 @@ function createTenantStore(pool){
    delete s.staffLoginFailures[identity.hash(loginName.toLowerCase())];identity.audit(s,u,'login_success','auth','');return {status:200,user:identity.publicUser(u),token:identity.issue(s,u)};
   });
  }
- return {register,login,transactByToken,transactForWorker,pendingOrganizations,setMonitoring,reportPoolError};
+ return {register,login,transactByToken,setMonitoring,reportPoolError};
 }
 module.exports={initializeTenantSchema,createTenantStore,tenantIndexes:indexes};

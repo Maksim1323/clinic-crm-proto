@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{createServer}=require('./test-server.cjs');
+const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{createServer}=require('./telegram-user-test-support.cjs');
 const url=process.env.TEST_RESTRICTED_POSTGRES_URL;
 test('disposable PostgreSQL: existing logins, hash-only reset and restricted roles across two servers',{skip:!url},async t=>{
  const u=new URL(url);assert.equal(u.href,'postgresql://user@127.0.0.1:55439/crm_roles_sandbox');const pool=new Pool({connectionString:url});t.after(()=>pool.end());const check=(await pool.query("SELECT current_database() name, inet_server_addr()::text addr, to_regclass('public.clinic_state') existing, to_regnamespace('crm_v2') schema")).rows[0];assert.equal(check.name,'crm_roles_sandbox');assert(['127.0.0.1/32','127.0.0.1'].includes(check.addr));assert.equal(check.existing,null);assert.equal(check.schema,null);

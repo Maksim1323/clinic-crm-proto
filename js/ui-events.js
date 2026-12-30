@@ -69,8 +69,6 @@
     'close-assistant':()=>window.crmCloseAssistant?.(),
     'send-assistant':()=>window.crmAssistantSend?.(),
     'close-external-schedule':()=>window.crmCloseExternalSchedule?.(),
-    'save-test-bot':()=>window.crmSaveTestBot?.(),
-    'activate-test-webhook':()=>window.crmActivateTestWebhook?.(),
     'add-ai-rule':()=>window.crmAiAddRule?.(),
     'preview-ai-settings':()=>window.crmAiPreview?.(),
     'publish-ai-settings':()=>window.crmAiPublish?.(),

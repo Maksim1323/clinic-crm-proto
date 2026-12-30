@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   verify:
-    name: Verify (syntax, unit tests, dependency audit)
+    name: Verify (syntax, unit/provider tests, dependency audit)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,6 +30,9 @@ jobs:
 
       - name: Run unit tests
         run: npm run test:unit
+
+      - name: Run provider and MTProto contract tests
+        run: npm run test:providers
 
       - name: Report full dependency audit
         run: npm audit

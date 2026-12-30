@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('./test-server.cjs');
+const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('./telegram-user-test-support.cjs');
 test('Общая кнопка атомарно сохраняет роли и пароли и создаёт сотрудника',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-staff-save-')),key='setup-token-at-least-24-characters',app=createServer({env:{ADMIN_TOKEN:key,STAFF_PASSWORD_VAULT_KEY:'ab'.repeat(32)},dataFile:path.join(dir,'state.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});const root='http://127.0.0.1:'+app.address().port;
  class Local extends ResourceLoader{fetch(url,options){return url.startsWith(root+'/')?super.fetch(url,options):null;}}const errors=[],vc=new VirtualConsole();vc.on('jsdomError',e=>errors.push(e.message));const dom=await JSDOM.fromURL(root+'/',{resources:new Local(),runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:vc,beforeParse(w){w.fetch=(url,opt)=>fetch(new URL(url,root),opt);}});t.after(()=>dom.window.close());const w=dom.window,d=w.document;await new Promise(r=>w.addEventListener('load',r));for(let i=0;i<100&&d.getElementById('bootstrap-key-wrap').style.display==='none';i++)await new Promise(r=>setTimeout(r,5));

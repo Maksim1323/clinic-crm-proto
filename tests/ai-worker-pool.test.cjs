@@ -6,7 +6,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {createAiWorkerPool}=require('../src/workflow/ai-worker-pool');
 const {readConfig}=require('../src/config');
-const {createServer}=require('./test-server.cjs');
+const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 
 function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}
 async function until(predicate,timeout=5000){const deadline=Date.now()+timeout;while(Date.now()<deadline){if(await predicate())return;await new Promise(resolve=>setTimeout(resolve,10));}assert.fail('condition_not_reached');}
@@ -16,13 +16,12 @@ function response(data,status=200){return {ok:status>=200&&status<300,status,jso
 async function startFixture({fetch,concurrency=2,enabled=true,initialState=null}={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-ai-pool-')),file=path.join(dir,'state.json');
  if(initialState)fs.writeFileSync(file,JSON.stringify(initialState));
- const secret='synthetic_webhook_secret_1234567890';
- const env={ADMIN_TOKEN:'synthetic-admin-token-with-more-than-24-characters',TELEGRAM_BOT_TOKEN:'123456:'+'s'.repeat(35),TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'synthetic-gemini-key',AI_WORKER_POOL_ENABLED:enabled?'true':'false',AI_WORKER_CONCURRENCY:String(concurrency)};
+ const env={ADMIN_TOKEN:'synthetic-admin-token-with-more-than-24-characters',GEMINI_API_KEY:'synthetic-gemini-key',AI_WORKER_POOL_ENABLED:enabled?'true':'false',AI_WORKER_CONCURRENCY:String(concurrency)};
  const logLines=[],server=createServer({env,fetch,dataFile:file,observabilityLogger:line=>logLines.push(line)});await server.ready;
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  const root='http://127.0.0.1:'+server.address().port;
  async function incoming(updateId,chatId,text){
-  const result=await fetchHttp(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:updateId,message:{message_id:updateId,chat:{id:chatId,type:'private'},from:{first_name:'Synthetic'},text}})});
+  const result=await receiveTelegramMessage(root,{peerId:chatId,messageId:updateId,text:text,firstName:'Synthetic'});
   assert.equal(result.status,200);
  }
  async function close(){
@@ -60,7 +59,7 @@ test('independent conversations are generated in parallel when the pool flag is 
    const prompt=JSON.parse(options.body).contents[0].parts[0].text;generated.push(prompt);active++;maximum=Math.max(maximum,active);if(generated.length===2)bothStarted.resolve();await gate.promise;active--;
    return aiResponse(prompt.includes('question A')?'Synthetic answer A':'Synthetic answer B');
   }
-  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({ok:true,result:{message_id:sent.length+700}});}
+  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({id:sent.length+700});}
   throw Error('unexpected_synthetic_request');
  };
  const fixture=await startFixture({fetch:providerFetch,concurrency:2});t.after(fixture.close);
@@ -85,7 +84,7 @@ test('jobs in one conversation remain sequential while later inbound context sup
    if(generated.length===1){firstStarted.resolve();await firstGate.promise;return aiResponse('Synthetic stale answer');}
    return aiResponse(prompt.includes('second synthetic message')?'Synthetic answer to second message':'Synthetic unexpected answer');
   }
-  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({ok:true,result:{message_id:sent.length+800}});}
+  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({id:sent.length+800});}
   throw Error('unexpected_synthetic_request');
  };
  const fixture=await startFixture({fetch:providerFetch,concurrency:2});t.after(fixture.close);
@@ -106,13 +105,13 @@ test('429 and timeout responses retry with bounded backoff; timing stays in synt
    if(aiCalls===2)throw Object.assign(new Error('synthetic timeout'),{name:'TimeoutError'});
    return aiResponse('Synthetic response after retry');
   }
-  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({ok:true,result:{message_id:900}});}
+  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({id:900});}
   throw Error('unexpected_synthetic_request');
  };
  const fixture=await startFixture({fetch:providerFetch,concurrency:1});t.after(fixture.close);
  await fixture.incoming(1201,4301,'Synthetic retry question');
  await until(()=>sent.length===1,12000);
- const state=JSON.parse(fs.readFileSync(fixture.file,'utf8')),job=state.jobs.find(row=>row.updateId===1201);
+ const state=JSON.parse(fs.readFileSync(fixture.file,'utf8')),job=state.jobs.find(row=>row.chatId==='4301');
  assert.equal(aiCalls,3);assert.equal(job.generationAttempts,3);assert.equal(job.stage,'done');assert.equal(sent.length,1);
  assert(Number.isSafeInteger(job.lastQueueWaitMs)&&job.lastQueueWaitMs>=0);assert(Number.isSafeInteger(job.lastGenerationLatencyMs)&&job.lastGenerationLatencyMs>=0);assert(Number.isSafeInteger(job.lastSendLatencyMs)&&job.lastSendLatencyMs>=0);assert(job.createdAt);
 });
@@ -128,7 +127,7 @@ test('expired generation leases are recovered, while expired sends are frozen as
  let aiCalls=0;const sent=[];
  const providerFetch=async(url,options={})=>{
   if(String(url).includes('generateContent')){aiCalls++;return aiResponse('Synthetic recovered response');}
-  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({ok:true,result:{message_id:901}});}
+  if(String(url).includes('sendMessage')){sent.push(JSON.parse(options.body));return response({id:901});}
   throw Error('unexpected_synthetic_request');
  };
  const fixture=await startFixture({fetch:providerFetch,concurrency:2,initialState});t.after(fixture.close);

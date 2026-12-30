@@ -2,15 +2,15 @@ const sessionFixture=require('./session-fixture.cjs');
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('./test-server.cjs');
+const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 
 test('Карточка показывает источник, не затирает новую версию при одновременном редактировании',async t=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-ui-')),token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890',sent=[];
-  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
-  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({ok:true,result:{message_id:sent.length}})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо, информация добавлена.',reason:'',summary:''})}]}}]})};};
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-ui-')),token='test-admin-token-long-enough-123456',sent=[];
+  const env={ADMIN_TOKEN:token,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
+  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({id:sent.length})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо, информация добавлена.',reason:'',summary:''})}]}}]})};};
   const app=createServer({env,fetch:mock,dataFile:path.join(dir,'data.json')});await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});
   const root='http://127.0.0.1:'+app.address().port;await sessionFixture.session(root,token);let num=10;
-  async function incoming(text){const id=num++;await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:123,type:'private'},text}})});}
+  async function incoming(text){const id=num++;await receiveTelegramMessage(root,{peerId:123,messageId:id,text:text});}
   async function wait(fn){for(let i=0;i<250;i++){if(await fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('не дождались');}
   await incoming('Позовите администратора');await wait(()=>sent.length===1);
   class Local extends ResourceLoader {fetch(url,options){return url.startsWith(root+'/')?super.fetch(url,options):null;}}

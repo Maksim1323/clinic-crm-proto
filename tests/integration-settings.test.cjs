@@ -5,7 +5,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 const integrationSettings=require('../src/workflow/integration-settings');
 const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');
 

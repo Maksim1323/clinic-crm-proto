@@ -1,15 +1,13 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 
 const staffId='u_'+'a'.repeat(32),patientId='p_'+'b'.repeat(32),taskId='t_'+'c'.repeat(32);
 // Every non-public CRM API method/path is expected to pass the common live
 // bearer-session guard before route-specific validation or resource access.
 const protectedRoutes=[
  ['GET','/api/auth/me'],['POST','/api/auth/logout'],['POST','/api/auth/password'],['POST','/api/auth/preferences'],
- ['GET','/api/channels'],['GET','/api/manage/integrations'],['PUT','/api/manage/integrations'],['GET','/api/manage/ai-jobs'],['POST','/api/manage/ai-jobs/job_unknown/reconcile'],
- ['GET','/api/manage/telegram/bot'],['POST','/api/manage/telegram/bot'],['DELETE','/api/manage/telegram/bot'],['POST','/api/manage/telegram/bot/rotate'],['POST','/api/manage/telegram/bot/reconcile'],
- ['POST','/api/telegram/test-bot'],['GET','/api/telegram/test-webhook'],['POST','/api/telegram/test-webhook'],
+ ['GET','/api/channels'],['GET','/api/manage/integrations'],['PUT','/api/manage/integrations'],
  ['GET','/api/staff'],['GET','/api/manage/staff'],['POST','/api/manage/staff'],['GET','/api/manage/staff-credentials'],
  ['POST','/api/manage/staff-batch'],['POST',`/api/manage/staff/${staffId}`],['DELETE',`/api/manage/staff/${staffId}`],['GET','/api/manage/audit'],
  ['GET','/api/manage/ai-settings'],['POST','/api/manage/ai-settings/preview'],['PUT','/api/manage/ai-settings'],
@@ -21,7 +19,6 @@ const protectedRoutes=[
  ['GET','/api/operator/tasks'],['POST',`/api/operator/tasks/${taskId}/complete`],
  ['GET','/api/patients/search?q=clinic'],['GET','/api/manual'],['POST','/api/manual/import'],
  ['PUT',`/api/manual/patients/${patientId}`],['PUT',`/api/manual/tasks/${taskId}`],
- ['GET','/api/telegram/uncertain-sends'],['POST','/api/telegram/uncertain-sends/request_1234567890/review'],
  ['GET','/api/telegram/conversations'],['GET','/api/telegram/conversations/123'],
  ['POST','/api/telegram/conversations/123/assign'],['POST','/api/telegram/conversations/123/patient'],
  ['POST','/api/telegram/conversations/123/send'],['POST','/api/telegram/conversations/123/take'],['POST','/api/telegram/conversations/123/resume']

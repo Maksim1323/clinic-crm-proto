@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 const scheduleApi=require('../src/integrations/external-schedule');
 
 const initialSchedule=()=>{
@@ -36,8 +36,8 @@ function externalApi(){
 }
 
 test('внешнее расписание доступно только авторизованным; CRUD ограничен управляющим и не принимает пациентские поля',async t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-external-schedule-api-')),key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters',upstream=externalApi();
- const app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async()=>{throw Error('unexpected application fetch');},externalScheduleDependencies:{fetch:upstream.fetch}});
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-external-schedule-api-')),key='setup-token-at-least-24-characters',upstream=externalApi();
+ const app=createServer({env:{ADMIN_TOKEN:key,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async()=>{throw Error('unexpected application fetch');},externalScheduleDependencies:{fetch:upstream.fetch}});
  await app.ready;await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});
  const root='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const response=await fetch(root+url,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:response.status,data:await response.json()};}

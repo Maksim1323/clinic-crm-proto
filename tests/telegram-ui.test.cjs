@@ -6,18 +6,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {JSDOM, ResourceLoader, VirtualConsole} = require('jsdom');
-const {createServer} = require('./test-server.cjs');
+const {createServer,receiveTelegramMessage} = require('./telegram-user-test-support.cjs');
 
 test('Кнопки Telegram работают без системных диалогов и randomUUID', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-telegram-ui-'));
   const token = 'test-admin-token-long-enough-123456';
-  const secret = 'test_webhook_secret_1234567890';
-  const env = {ADMIN_TOKEN: token, TELEGRAM_BOT_TOKEN: 'fake', TELEGRAM_WEBHOOK_SECRET: secret, GEMINI_API_KEY:'fake', AI_AUTO_REPLY:'true'};
+  const env = {ADMIN_TOKEN: token, GEMINI_API_KEY:'fake', AI_AUTO_REPLY:'true'};
   const outgoing = [];
   const mockFetch = async (url, opts) => {
     if (url.includes('sendMessage')) {
       outgoing.push(JSON.parse(opts.body));
-      return {ok:true, json:async()=>({ok:true,result:{message_id:outgoing.length}})};
+      return {ok:true, json:async()=>({id:outgoing.length})};
     }
     throw new Error('Unexpected external call');
   };
@@ -26,9 +25,8 @@ test('Кнопки Telegram работают без системных диал�
   t.after(()=>{app.close(); fs.rmSync(dir,{recursive:true,force:true});});
   const base = 'http://127.0.0.1:' + app.address().port;await sessionFixture.session(base,token);
   const headers = {Authorization:'Bearer ' + token};
-  const incoming = {update_id:12345, message:{message_id:1,chat:{id:123,type:'private'},from:{first_name:'Тест'},text:'Позовите администратора'}};
-  const webhook = await fetch(base+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify(incoming)});
-  assert.equal(webhook.status,200);
+  const inbound = await receiveTelegramMessage(base,{peerId:123,messageId:1,text:'Позовите администратора',firstName:'Тест'});
+  assert.equal(inbound.status,200);
   for(let i=0;i<100 && outgoing.length===0;i++) await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(outgoing.length,1,'уведомление о передаче отправлено');
 
@@ -127,8 +125,7 @@ test('Кнопки Telegram работают без системных диал�
   for(let i=0;i<100 && d.getElementById('tg-send-btn').disabled;i++)await new Promise(r=>setTimeout(r,10));
   assert.deepEqual(errors,[]);
   assert.equal(typeof w.testPoll,'function','проверка чатов работает без кнопки обновления');
-  const second={update_id:12346,message:{message_id:2,chat:{id:124,type:'private'},from:{first_name:'Новый тест'},text:'Нужен администратор'}};
-  await fetch(base+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify(second)});
+  await receiveTelegramMessage(base,{peerId:124,messageId:2,text:'Нужен администратор',firstName:'Новый тест'});
   w.testPoll();for(let i=0;i<100 && !d.getElementById('inbox-list').textContent.includes('Новый тест');i++)await new Promise(r=>setTimeout(r,10));
   assert.match(d.getElementById('inbox-list').textContent,/Новый тест/,'новый чат появился после фонового обновления');
   await w.tgSelect('124');assert.equal(d.getElementById('tg-chat-name').textContent,'Новый тест','карточки разных чатов не смешиваются');

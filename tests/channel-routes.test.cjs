@@ -6,7 +6,7 @@ const crypto=require('node:crypto');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 
 function jsonResponse(data,status=200){return {ok:status>=200&&status<300,status,json:async()=>data};}
 async function start(t,env,fetch,extra={}){

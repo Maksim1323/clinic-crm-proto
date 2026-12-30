@@ -14,7 +14,7 @@ function requireTenantConfiguration(env,config){
   const name=config.tenantDatabaseName;
   if(typeof name!=='string'||!name.trim()||name!==name.trim()||name.length>63||name.includes('\0'))throw Error('tenant_database_name_required');
   if(env.TENANT_DATABASE_URL)throw Error('tenant_database_url_not_supported');
-  if(env.TELEGRAM_BOT_TOKEN||env.TELEGRAM_WEBHOOK_SECRET)throw Error('legacy_telegram_configuration_removed');
+  if(env.TELEGRAM_BOT_TOKEN||env.TELEGRAM_WEBHOOK_SECRET||env.TELEGRAM_WEBHOOK_BASE_URL||env.TENANT_BOT_ENCRYPTION_KEY)throw Error('legacy_telegram_configuration_removed');
   if(config.telegramApiId||config.telegramApiHash||config.telegramSession)throw Error('unsafe_tenant_configuration');
   if(config.staffAccessMode==='restricted')throw Error('tenant_restricted_staff_mode_not_supported');
   return name;

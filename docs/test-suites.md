@@ -19,7 +19,7 @@ npm run test:providers
 npm run test:integration
 ```
 
-- `test:unit` — unit, локальные HTTP/UI и workflow-тесты; без PostgreSQL- и provider-групп.
+- `test:unit` — unit, in-process HTTP/UI и workflow-тесты с изолированным fake MTProto-клиентом; без PostgreSQL- и provider-групп.
 - `test:providers` — контрактные тесты адаптеров с fake fetch/клиентами. Команда не подключается к реальным аккаунтам, внешним API или provider sandbox.
 - `test:integration` — только тесты с PostgreSQL. До запуска проверяет loopback-хосты, уникальность баз, отдельное подтверждение и обязательные тестовые имена. При неполных или небезопасных prerequisites Node test runner не запускается.
 
@@ -37,7 +37,6 @@ npm run test:integration
 - `TEST_DATABASE_URL`
 - `TEST_MANUAL_DATABASE_URL`
 - `TEST_MIGRATION_DATABASE_URL`
-- `TEST_ORGANIZATION_DATABASE_URL` — база `crm_org_test`
 - `TEST_RESTRICTED_POSTGRES_URL` — только `postgresql://user@127.0.0.1:55439/crm_roles_sandbox`
 - `TEST_ROLES_DATABASE_URL`
 - `TEST_ROLE_READINESS_DATABASE_URL` — только `postgresql://user@127.0.0.1:55439/crm_role_readiness_test`
@@ -54,4 +53,4 @@ npm run test:integration
 
 ## CI
 
-`.github/workflows/ci.yml` запускается на `push` и `pull_request` с Node.js `22.22.3`. Он выполняет `npm ci`, `npm run check:syntax`, `npm run test:unit`, затем аудит зависимостей. Runner ограничивает параллельный запуск четырьмя test-файлами, чтобы снизить нагрузку и нестабильность UI-тестов. Полный `npm audit` виден в логах, но не блокирует workflow; блокирующий порог — high/critical в production dependency graph (`npm audit --omit=dev --audit-level=high`). Low/moderate не блокируют. CI не запускает PostgreSQL- или provider-интеграции и не использует production secrets или реальные аккаунты.
+`.github/workflows/ci.yml` запускается на `push` и `pull_request` с Node.js `22.22.3`. Он выполняет `npm ci`, `npm run check:syntax`, `npm run test:unit`, `npm run test:providers` (включая fake MTProto/provider contract tests), затем аудит зависимостей. Runner ограничивает параллельный запуск четырьмя test-файлами, чтобы снизить нагрузку и нестабильность UI-тестов. Полный `npm audit` виден в логах, но не блокирует workflow; блокирующий порог — high/critical в production dependency graph (`npm audit --omit=dev --audit-level=high`). Low/moderate не блокируют. CI не запускает PostgreSQL- или provider-интеграции и не использует production secrets или реальные аккаунты.

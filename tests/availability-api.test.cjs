@@ -2,12 +2,12 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 
 test('CSV расписания доступен только с серверной проверкой ролей; поиск не создаёт запись',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-availability-api-'));
- const key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters';
- const app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async()=>{throw Error('unexpected network');}});
+ const key='setup-token-at-least-24-characters';
+ const app=createServer({env:{ADMIN_TOKEN:key,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async()=>{throw Error('unexpected network');}});
  await app.ready;await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));
  t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});
  const root='http://127.0.0.1:'+app.address().port;

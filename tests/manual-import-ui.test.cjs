@@ -1,6 +1,6 @@
 const sessionFixture=require('./session-fixture.cjs');
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict');const fs=require('node:fs'),os=require('node:os'),path=require('node:path');const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('./test-server.cjs');
+const {test}=require('node:test'),assert=require('node:assert/strict');const fs=require('node:fs'),os=require('node:os'),path=require('node:path');const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');const {createServer}=require('./telegram-user-test-support.cjs');
 test('Импорт по запросу сохраняет исходные записи, связи, не дублирует и не скрывает ошибки',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-import-')),token='test-admin-token-long-enough-123456',app=createServer({env:{ADMIN_TOKEN:token},dataFile:path.join(dir,'db.json')});await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const root='http://127.0.0.1:'+app.address().port;await sessionFixture.session(root,token);
   const xss='<img src=x onerror="window.pwned=1">';

@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 const {shouldCreateLeadFollowUp,ensureLeadFollowUpTask,SOURCE,SLA_MS}=require('../src/workflow/lead-follow-up-task');
 const {bookingQuestion,trigger}=require('../src/workflow/triage');
 const {SOURCE:BOOKING_SOURCE}=require('../src/workflow/booking-change-task');
@@ -36,14 +36,14 @@ test('задача создаётся идемпотентно, назначае
 
 test('новое Telegram-обращение создаёт только внутреннюю задачу без ответа пациенту или записи',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-lead-followup-'));
- const key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters';let telegramSends=0;
- const app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async url=>{if(String(url).includes('sendMessage'))telegramSends++;throw Error('unexpected network');}});
+ const key='setup-token-at-least-24-characters';let telegramSends=0;
+ const app=createServer({env:{ADMIN_TOKEN:key,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async url=>{if(String(url).includes('sendMessage'))telegramSends++;throw Error('unexpected network');}});
  await app.ready;await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));
  t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});
  const root='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const response=await fetch(root+url,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:response.status,data:await response.json()};}
  const auth=await req('/api/auth/bootstrap','POST',{login:'manager',name:'Управляющий',password:'Strongpass123456',setupToken:key});assert.equal(auth.status,200);
- async function inbound(updateId,chatId,text){const response=await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':hook},body:JSON.stringify({update_id:updateId,message:{message_id:updateId,chat:{id:chatId,type:'private'},text}})});assert.equal(response.status,200);}
+ async function inbound(updateId,chatId,text){const response=await receiveTelegramMessage(root,{peerId:chatId,messageId:updateId,text:text});assert.equal(response.status,200);}
  await inbound(1,42,'Хочу записаться на чистку зубов');
  await inbound(2,43,'Сколько стоит имплантация?');
  await inbound(3,44,'Перенесите мою запись на завтра');
@@ -64,9 +64,9 @@ test('новое Telegram-обращение создаёт только вну�
 
 test('первый запрос о записи не отправляет сообщение пациенту даже при включённом автоответе',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-lead-silent-'));
- const key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters',outbox=[];
- const app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_BOT_TOKEN:'fake-telegram-token',TELEGRAM_WEBHOOK_SECRET:hook,GEMINI_API_KEY:'fake-ai-key',AI_AUTO_REPLY:'true'},dataFile:path.join(dir,'state.json'),fetch:async(url,options)=>{
-  if(String(url).includes('sendMessage')){outbox.push(JSON.parse(options.body));return {ok:true,json:async()=>({ok:true,result:{message_id:100+outbox.length}})};}
+ const key='setup-token-at-least-24-characters',outbox=[];
+ const app=createServer({env:{ADMIN_TOKEN:key,GEMINI_API_KEY:'fake-ai-key',AI_AUTO_REPLY:'true'},dataFile:path.join(dir,'state.json'),fetch:async(url,options)=>{
+  if(String(url).includes('sendMessage')){outbox.push(JSON.parse(options.body));return {ok:true,json:async()=>({id:100+outbox.length})};}
   throw Error('new lead request must not call a model or another external service');
  }});
  await app.ready;await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));
@@ -74,7 +74,7 @@ test('первый запрос о записи не отправляет соо
  const root='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const response=await fetch(root+url,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:response.status,data:await response.json()};}
  const auth=await req('/api/auth/bootstrap','POST',{login:'manager',name:'Управляющий',password:'Strongpass123456',setupToken:key});assert.equal(auth.status,200);
- const inbound=await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':hook},body:JSON.stringify({update_id:1,message:{message_id:1,chat:{id:77,type:'private'},text:'Хочу записаться на консультацию'}})});assert.equal(inbound.status,200);
+ const inbound=await receiveTelegramMessage(root,{peerId:77,messageId:1,text:'Хочу записаться на консультацию'});assert.equal(inbound.status,200);
  await new Promise(resolve=>setTimeout(resolve,50));assert.deepEqual(outbox,[]);
  const chat=await req('/api/telegram/conversations/77','GET',null,auth.data.token);assert.equal(chat.data.mode,'waiting');assert.equal(chat.data.messages.length,1);assert.equal(chat.data.messages[0].direction,'in');
  const manual=await req('/api/manual','GET',null,auth.data.token);assert.equal(manual.data.tasks.length,1);assert.equal(manual.data.tasks[0].patientId,'tg_77');

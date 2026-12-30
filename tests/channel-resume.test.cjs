@@ -3,7 +3,7 @@ require('./session-fixture.cjs');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 
 test('включённый автоответ можно вернуть для VK без настроенного Telegram',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-vk-resume-')),dataFile=path.join(dir,'state.json'),setup='vk-resume-setup-token-at-least-24-chars';

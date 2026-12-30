@@ -2,7 +2,7 @@
 // Explicit injection on disposable JSON state only. Production startup cannot
 // choose this mode; this does not migrate any real database or backups.
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 test('hash-only experiment rejects database and ordinary startup',()=>{
  assert.throws(()=>createServer({env:{DATABASE_URL:'postgresql://example.invalid/production'},dataFile:'/tmp/unused',testHashOnlyPasswords:true}),/hash_only_test_requires_disposable_file/);
  assert.throws(()=>createServer({env:{},testHashOnlyPasswords:true}),/hash_only_test_requires_disposable_file/);

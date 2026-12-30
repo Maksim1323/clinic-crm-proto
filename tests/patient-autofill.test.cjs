@@ -3,7 +3,7 @@ const sessionFixture=require('./session-fixture.cjs');
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('../src/workflow/patient-autofill');
-const {createServer}=require('./test-server.cjs');
+const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 
 test('Только явно сообщённые имя и номер; без угадывания и данных других людей',()=>{
   assert.deepEqual(extractPatientInfo('Привет, меня зовут максим, мой телефон: +7 999 123-45-67'),{name:'максим',phone:'+7 999 123-45-67'});
@@ -29,12 +29,12 @@ test('Только явно сообщённые имя и номер; без у
 
 test('Автозаполнение до и во время передачи, версия и источник карточки',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-auto-')),sent=[];
-  const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890';
-  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
-  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({ok:true,result:{message_id:sent.length}})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо за информацию.',reason:'',summary:''})}]}}]})};};
+  const token='test-admin-token-long-enough-123456';
+  const env={ADMIN_TOKEN:token,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
+  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({id:sent.length})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо за информацию.',reason:'',summary:''})}]}}]})};};
   const app=createServer({env,fetch:mock,dataFile:path.join(dir,'data.json')});await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});
   const root='http://127.0.0.1:'+app.address().port,headers={Authorization:'Bearer '+token,'content-type':'application/json'};let n=10;
-  async function incoming(text,id=123){const num=n++;return fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:num,message:{message_id:num,chat:{id,type:'private'},text}})});}
+  async function incoming(text,id=123){const num=n++;return receiveTelegramMessage(root,{peerId:id,messageId:num,text:text});}
   async function chat(id=123){return (await (await fetch(root+'/api/telegram/conversations/'+id,{headers})).json());}
   async function edit(id,data){const r=await fetch(root+'/api/telegram/conversations/'+id+'/patient',{method:'POST',headers,body:JSON.stringify(data)});return {status:r.status,data:await r.json()};}
   async function wait(fn){for(let i=0;i<300;i++){if(await fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('не дождались');}
@@ -54,13 +54,13 @@ test('Автозаполнение до и во время передачи, в�
 
 test('После AI_AUTO_REPLY=false сохраняются автоответ и заполнение карточки',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-parts-')),sent=[];
-  const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890';
-  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
-  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({ok:true,result:{message_id:sent.length}})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо.',reason:'',summary:''})}]}}]})};};
+  const token='test-admin-token-long-enough-123456';
+  const env={ADMIN_TOKEN:token,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
+  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({id:sent.length})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо.',reason:'',summary:''})}]}}]})};};
   const file=path.join(dir,'data.json');let app=createServer({env,fetch:mock,dataFile:file});await new Promise(r=>app.listen(0,'127.0.0.1',r));
   let root='http://127.0.0.1:'+app.address().port;let n=10;
   t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});
-  async function incoming(text,id=123){let num=n++;const r=await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:num,message:{message_id:num,chat:{id,type:'private'},text}})});assert.equal(r.status,200);}
+  async function incoming(text,id=123){let num=n++;const r=await receiveTelegramMessage(root,{peerId:id,messageId:num,text:text});assert.equal(r.status,200);}
   async function chat(id=123){return (await (await fetch(root+'/api/telegram/conversations/'+id,{headers:{Authorization:'Bearer '+token}})).json());}
   async function wait(fn){for(let i=0;i<250;i++){if(await fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('не дождались');}
   await incoming('Позовите администратора');await wait(()=>sent.length===1);
@@ -72,13 +72,13 @@ test('После AI_AUTO_REPLY=false сохраняются автоответ �
 
 test('Ответ, пришедший во время отправки вопроса, не включает устаревшее ожидание контактов',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-race-'));
-  const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890';
+  const token='test-admin-token-long-enough-123456';
   let release,entered;const started=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
-  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
-  const mock=async(url)=>{if(url.includes('sendMessage')){entered();await gate;return {ok:true,json:async()=>({ok:true,result:{message_id:1}})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо',reason:'',summary:''})}]}}]})};};
+  const env={ADMIN_TOKEN:token,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
+  const mock=async(url)=>{if(url.includes('sendMessage')){entered();await gate;return {ok:true,json:async()=>({id:1})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Спасибо',reason:'',summary:''})}]}}]})};};
   const app=createServer({env,fetch:mock,dataFile:path.join(dir,'data.json')});await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{release();app.close();fs.rmSync(dir,{recursive:true,force:true})});
   const root='http://127.0.0.1:'+app.address().port;let n=1;
-  async function incoming(text){const id=n++;await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:123,type:'private'},text}})});}
+  async function incoming(text){const id=n++;await receiveTelegramMessage(root,{peerId:123,messageId:id,text:text});}
   async function chat(){return (await (await fetch(root+'/api/telegram/conversations/123',{headers:{Authorization:'Bearer '+token}})).json());}
   await incoming('Позовите администратора');await started;await incoming('Спасибо');release();
   for(let i=0;i<200 && (await chat()).messages.filter(m=>m.direction==='out').length<2;i++)await new Promise(r=>setTimeout(r,5));
@@ -87,11 +87,11 @@ test('Ответ, пришедший во время отправки вопро
 
 test('Краткий ответ на вопрос самого ИИ попадает в карточку',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-card-ai-question-')),sent=[];
-  const token='test-admin-token-long-enough-123456',secret='test_webhook_secret_1234567890';
-  const env={ADMIN_TOKEN:token,TELEGRAM_BOT_TOKEN:'fake',TELEGRAM_WEBHOOK_SECRET:secret,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
-  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({ok:true,result:{message_id:sent.length}})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Как вас зовут?',reason:'',summary:''})}]}}]})};};
+  const token='test-admin-token-long-enough-123456';
+  const env={ADMIN_TOKEN:token,GEMINI_API_KEY:'fake',AI_AUTO_REPLY:'true'};
+  const mock=async(url,opts)=>{if(url.includes('sendMessage')){sent.push(JSON.parse(opts.body));return {ok:true,json:async()=>({id:sent.length})};}return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({action:'reply',reply:'Как вас зовут?',reason:'',summary:''})}]}}]})};};
   const app=createServer({env,fetch:mock,dataFile:path.join(dir,'data.json')});await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true})});const root='http://127.0.0.1:'+app.address().port;let n=1;
-  async function incoming(text){const id=n++;await fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:123,type:'private'},text}})});}
+  async function incoming(text){const id=n++;await receiveTelegramMessage(root,{peerId:123,messageId:id,text:text});}
   async function chat(){return (await (await fetch(root+'/api/telegram/conversations/123',{headers:{Authorization:'Bearer '+token}})).json());}
   await incoming('Привет');for(let i=0;i<200&&!sent.length;i++)await new Promise(r=>setTimeout(r,5));assert.match(sent[0].text,/Как вас зовут/);
   await incoming('Иван');assert.equal((await chat()).patient.name,'Иван');assert.equal((await chat()).patientSources.name.source,'telegram');

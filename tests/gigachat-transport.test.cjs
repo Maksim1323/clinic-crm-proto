@@ -19,6 +19,6 @@ test('Специальный TLS-диспетчер применяется то�
   await send('https://api.giga.chat/v1/chat/completions',{method:'POST'});
   assert.equal(calls.length,2);assert.ok(calls[0].opts.dispatcher);assert.equal(calls[0].opts.dispatcher,calls[1].opts.dispatcher);
   assert.equal(calls[0].opts.redirect,'error');assert.equal(calls[0].opts.method,'POST');
-  for(const url of ['https://api.giga.chat.evil.example/v1/chat/completions','http://api.giga.chat/v1/chat/completions','https://api.giga.chat/v1/models','https://api.telegram.org/test']) assert.throws(()=>send(url,{}),/unsupported_gigachat_endpoint/);
+  for(const url of ['https://api.giga.chat.evil.example/v1/chat/completions','http://api.giga.chat/v1/chat/completions','https://api.giga.chat/v1/models','https://untrusted.example/v1/chat/completions']) assert.throws(()=>send(url,{}),/unsupported_gigachat_endpoint/);
   assert.equal(calls.length,2);
 });

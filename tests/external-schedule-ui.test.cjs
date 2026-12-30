@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');
-const {createServer}=require('./test-server.cjs');
+const {createServer}=require('./telegram-user-test-support.cjs');
 const scheduleApi=require('../src/integrations/external-schedule');
 
 function fakeExternalApi(){
@@ -18,8 +18,8 @@ function fakeExternalApi(){
 }
 
 test('UI внешнего расписания создаёт только демо-запись и никогда не показывает patient-коды',async t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-external-schedule-ui-')),key='setup-token-at-least-24-characters',hook='webhook-secret-at-least-24-characters',upstream=fakeExternalApi();
- const app=createServer({env:{ADMIN_TOKEN:key,TELEGRAM_WEBHOOK_SECRET:hook,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async()=>{throw Error('unexpected application fetch');},externalScheduleDependencies:{fetch:upstream.fetch}});
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-external-schedule-ui-')),key='setup-token-at-least-24-characters',upstream=fakeExternalApi();
+ const app=createServer({env:{ADMIN_TOKEN:key,AI_AUTO_REPLY:'false'},dataFile:path.join(dir,'state.json'),fetch:async()=>{throw Error('unexpected application fetch');},externalScheduleDependencies:{fetch:upstream.fetch}});
  await app.ready;await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});const root='http://127.0.0.1:'+app.address().port;
  class Local extends ResourceLoader{fetch(url,options){return url.startsWith(root+'/')?super.fetch(url,options):null;}}
  const errors=[],virtualConsole=new VirtualConsole();virtualConsole.on('jsdomError',error=>errors.push(error.message));

@@ -35,9 +35,11 @@ test('legacy storage is explicit and forbidden on Render/production',()=>{
  assert.equal(invalid.status,1);assert.match(invalid.stderr,/CRM_STORAGE_MODE должен быть tenant или legacy/);
 });
 
-test('tenant startup rejects retired global Telegram configuration without echoing values',()=>{
- const result=start({RENDER:'true',CRM_STORAGE_MODE:'tenant',DATABASE_URL:'postgresql://synthetic:placeholder@127.0.0.1:5432/clinic_test',TENANT_DATABASE_NAME:'clinic_test',TELEGRAM_BOT_TOKEN:'synthetic-placeholder'});
- assert.equal(result.status,1);
- assert.match(result.stderr,/TELEGRAM_BOT_TOKEN.*TELEGRAM_WEBHOOK_SECRET/);
- assert.doesNotMatch(result.stderr,/synthetic:placeholder|synthetic-placeholder/);
+test('tenant startup rejects retired Telegram settings without echoing values',()=>{
+ for(const key of ['TELEGRAM_BOT_TOKEN','TELEGRAM_WEBHOOK_SECRET','TELEGRAM_WEBHOOK_BASE_URL','TENANT_BOT_ENCRYPTION_KEY']){
+  const result=start({RENDER:'true',CRM_STORAGE_MODE:'tenant',DATABASE_URL:'postgresql://synthetic:placeholder@127.0.0.1:5432/clinic_test',TENANT_DATABASE_NAME:'clinic_test',[key]:'synthetic-placeholder'});
+  assert.equal(result.status,1,key);
+  assert.match(result.stderr,/TELEGRAM_BOT_TOKEN.*TELEGRAM_WEBHOOK_SECRET.*TELEGRAM_WEBHOOK_BASE_URL.*TENANT_BOT_ENCRYPTION_KEY/);
+  assert.doesNotMatch(result.stderr,/synthetic:placeholder|synthetic-placeholder/);
+ }
 });

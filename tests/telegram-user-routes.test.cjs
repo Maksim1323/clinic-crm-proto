@@ -25,10 +25,9 @@ test('the dedicated Telegram user account is the active transport for CRM inbox 
  const inbox=await global.fetch(root+'/api/telegram/conversations',{headers}).then(response=>response.json());assert.equal(inbox.items.length,1);assert.equal(inbox.items[0].id,'445566');assert.equal(inbox.items[0].channel,'telegram');assert.match(inbox.items[0].name,/Тестовый Пользователь/);
  const response=await global.fetch(root+'/api/telegram/conversations/445566/send',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({text:'Ответ из CRM',requestId:'telegram-user-send-000001'})});assert.equal(response.status,200);assert.deepEqual(client.sent,[{peer:'445566',params:{message:'Ответ из CRM',parseMode:false}}]);
  const chat=await global.fetch(root+'/api/telegram/conversations/445566',{headers}).then(result=>result.json());assert.equal(chat.messages.at(-1).author,'admin');assert.equal(chat.messages.at(-1).text,'Ответ из CRM');
- const webhook=await global.fetch(root+'/api/telegram/webhook',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});assert.equal(webhook.status,410);const setupResponse=await global.fetch(root+'/api/setup-webhook',{method:'POST',headers});assert.equal(setupResponse.status,410);
+ const webhook=await global.fetch(root+'/api/telegram/webhook',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'});assert.equal(webhook.status,404);const setupResponse=await global.fetch(root+'/api/setup-webhook',{method:'POST',headers});assert.equal(setupResponse.status,404);
 });
 
-test('legacy Bot API environment variables fail closed instead of configuring a fallback',()=>{
- assert.throws(()=>createServer({env:{TELEGRAM_BOT_TOKEN:'fake-token'},dataFile:path.join(os.tmpdir(),'never-created.json')}),/legacy_telegram_configuration_removed/);
- assert.throws(()=>createServer({env:{TELEGRAM_WEBHOOK_SECRET:'fake-secret'},dataFile:path.join(os.tmpdir(),'never-created.json')}),/legacy_telegram_configuration_removed/);
+test('retired Telegram Bot API settings fail closed instead of configuring a fallback',()=>{
+ for(const key of ['TELEGRAM_BOT_TOKEN','TELEGRAM_WEBHOOK_SECRET','TELEGRAM_WEBHOOK_BASE_URL','TENANT_BOT_ENCRYPTION_KEY'])assert.throws(()=>createServer({env:{[key]:'stale-config'},dataFile:path.join(os.tmpdir(),'never-created.json')}),/legacy_telegram_configuration_removed/);
 });

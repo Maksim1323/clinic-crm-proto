@@ -14,7 +14,7 @@ CRM_STORAGE_MODE=legacy npm start
 `CRM_STORAGE_MODE` задаётся явно: `legacy` — только для локальной разработки; `tenant` — режим с проверенным `crm_tenant` в PostgreSQL. В tenant mode доступны самостоятельная регистрация клиники/первого управляющего и вход с названием клиники; регистрация не проверяет владение клиникой и пока не рассчитана на публичную production-эксплуатацию. Без режима запуск остановится, а legacy запрещён в production/Render. Windows PowerShell: `$env:CRM_STORAGE_MODE='legacy'; npm start`. Откройте `http://localhost:10000`. Для другого порта задайте `PORT`, например `PORT=8000 CRM_STORAGE_MODE=legacy npm start`. Пока секреты не настроены, интерфейс открывается, но Telegram и ИИ не подключены.
 
 ```bash
-npm test        # API + браузерный smoke-тест без реальных ключей
+npm test        # API + браузерные workflow-тесты без реальных ключей
 npm run test:api
 npm run test:ui
 ```

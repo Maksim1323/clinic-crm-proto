@@ -26,7 +26,6 @@ function safeIntegrationEnv(){
   TEST_DATABASE_URL:'crm_main_test',
   TEST_MANUAL_DATABASE_URL:'crm_manual_test',
   TEST_MIGRATION_DATABASE_URL:'crm_migration_test',
-  TEST_ORGANIZATION_DATABASE_URL:'crm_org_test',
   TEST_RESTRICTED_POSTGRES_URL:'crm_roles_sandbox',
   TEST_ROLES_DATABASE_URL:'crm_roles_test',
   TEST_ROLE_READINESS_DATABASE_URL:'crm_role_readiness_test',
