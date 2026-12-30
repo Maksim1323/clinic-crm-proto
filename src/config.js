@@ -1,6 +1,10 @@
 'use strict';
 
 // Configuration is read only from the environment; do not put secrets in Git.
+function boundedInteger(value,min,max,fallback){
+  if(!/^(?:0|[1-9][0-9]*)$/.test(String(value||'')))return fallback;
+  const parsed=Number(value);return Number.isSafeInteger(parsed)&&parsed>=min&&parsed<=max?parsed:fallback;
+}
 function readConfig(env, dataFile) {
   return {
     file: dataFile || env.DATA_FILE || '/tmp/clinic-crm-demo.json',
@@ -35,6 +39,8 @@ function readConfig(env, dataFile) {
     channelPollIntervalMs: /^(?:[1-9][0-9]*)$/.test(env.CHANNEL_POLL_INTERVAL_MS || '') && Number(env.CHANNEL_POLL_INTERVAL_MS)>=15000 && Number(env.CHANNEL_POLL_INTERVAL_MS)<=300000 ? Number(env.CHANNEL_POLL_INTERVAL_MS) : 30000,
     aiProvider: (env.AI_PROVIDER || 'gemini').toLowerCase().trim(),
     aiTimeoutMs: /^(?:[1-9][0-9]*)$/.test(env.AI_TIMEOUT_MS || '') && Number(env.AI_TIMEOUT_MS) >= 10000 && Number(env.AI_TIMEOUT_MS) <= 120000 ? Number(env.AI_TIMEOUT_MS) : 60000,
+    aiWorkerPoolEnabled: ['true','1'].includes(String(env.AI_WORKER_POOL_ENABLED||'').trim().toLowerCase()),
+    aiWorkerConcurrency: boundedInteger(env.AI_WORKER_CONCURRENCY,1,8,2),
     gemini: env.GEMINI_API_KEY || '',
     geminiModel: env.GEMINI_MODEL || 'gemini-2.5-flash',
     gigachatKey: env.GIGACHAT_AUTH_KEY || '',

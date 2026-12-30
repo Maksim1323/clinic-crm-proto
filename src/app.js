@@ -125,7 +125,15 @@ function createServer(options={}) {
     return !!activeIntegrationSettings.channels?.[channel]?.enabled&&channelCredentialsConfigured(channel);
   }
   function channelAvailable(channel,testReady=false){return testOrganizations?channel==='telegram'&&testReady:channelConfigured(channel);}
-  const LEASE_MS=180000;
+  const LEASE_MS=180000,LEASE_HEARTBEAT_MS=45000,MAX_AI_GENERATION_ATTEMPTS=3,AI_RETRY_BASE_MS=1000,AI_RETRY_MAX_MS=60_000;
+  const aiRetryDelay=attempt=>Math.min(AI_RETRY_MAX_MS,AI_RETRY_BASE_MS*2**Math.max(0,Math.min(10,attempt-1)));
+  const clearJobLease=job=>{delete job.owner;delete job.leaseUntil;};
+  function retryableAiError(error){
+    if(error?.status===429||Number.isInteger(error?.status)&&error.status>=500&&error.status<=599)return true;
+    if(error?.name==='TimeoutError'||error?.name==='AbortError')return true;
+    for(let cause=error,depth=0;cause&&depth<4;cause=cause.cause,depth++)if(['ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ECONNRESET','ENETUNREACH','EHOSTUNREACH','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(cause.code))return true;
+    return false;
+  }
   function channelName(channel){return ({telegram:'Telegram',vk:'VK',whatsapp:'WhatsApp',gmail:'Gmail',mailru:'Mail.ru'})[channel]||'канал';}
   async function sendChannel(channel,conversation,text){
     if(!channelConfigured(channel))throw Error('channel_not_configured');
@@ -172,6 +180,7 @@ function createServer(options={}) {
     if(c.assigneeUserId)return;const target=[preferred,aiSettings.current(state).config.defaultAssignee].find(id=>id&&state.staffUsers?.[id]?.active&&(!restrictedRolesEnabled||state.staffUsers[id].role!=='manager'));
     if(target){c.assigneeUserId=target;identity.audit(state,{id:'system',name:'Система'},'ai_auto_assigned','conversation',c.id);}
   }
+  function queuedJob(fields){const createdAt=new Date().toISOString();return {...fields,createdAt,updatedAt:createdAt};}
   function transfer(state,c,reason,summary,suppressNotice=false,preferred=''){
     initial(c);if(c.mode==='assigned')return;
     const wasAi=c.mode==='ai',initialContext=c.intake?.initialText||'';
@@ -179,75 +188,109 @@ function createServer(options={}) {
     delete c.intake;c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;delete c.waitingPaused;
     c.handoff={reason:String(reason||'Нужна проверка сотрудника').slice(0,300),summary:String(summary||info).slice(0,1200),initialContext,at:new Date().toISOString()};autoAssign(state,c,preferred);
     const urgentNotice=emergency(c.messages.at(-1)?.text);
-    if(wasAi&&channelConfigured(c.channel||'telegram')&&autoEnabled&&(!ai.configError||urgentNotice)&&!suppressNotice)state.jobs.push({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:urgentNotice});
+    if(wasAi&&channelConfigured(c.channel||'telegram')&&autoEnabled&&(!ai.configError||urgentNotice)&&!suppressNotice)state.jobs.push(queuedJob({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:urgentNotice}));
   }
   function waitingIssue(c,issue){if(c.mode==='waiting'&&c.handoff&&!c.handoff.reason.includes(issue))c.handoff.reason=(issue+' · '+c.handoff.reason).slice(0,300);}
   function pauseWaiting(c,issue){if(c.mode==='waiting'){c.waitingPaused=true;waitingIssue(c,issue);}}
   function owned(state,task){const job=state.jobs.find(j=>j.id===task.jobId);return job&&job.owner===task.owner&&['generating','sending'].includes(job.stage)?job:null;}
   async function claimJob(){return store.transact(state=>{
-    const now=Date.now();
-    for(const j of state.jobs.filter(j=>['generating','sending'].includes(j.stage)&&(!j.leaseUntil||j.leaseUntil<=now))){
-      const c=state.conversations[j.chatId];if(c){if(c.mode==='waiting')pauseWaiting(c,'Обработка прервалась: проверьте диалог и возможную отправку');else transfer(state,c,'Обработка прервалась: проверьте диалог и возможную отправку',undefined,true);}j.stage='done';
+    const now=Date.now(),timestamp=new Date(now).toISOString();
+    for(const job of state.jobs.filter(row=>['generating','sending'].includes(row.stage)&&(!Number.isFinite(row.leaseUntil)||row.leaseUntil<=now))){
+      const c=state.conversations[job.chatId];
+      if(job.stage==='sending'){
+        const sendKey=job.sendKey||(job.kind==='notice'?job.id:'auto_'+String(job.updateId??'')),entry=state.sends?.[sendKey];
+        if(entry?.status==='pending'){entry.status='unknown';entry.updatedAt=timestamp;entry.errorCode='send_outcome_unknown';}
+        job.sendKey=sendKey;job.stage='unknown';job.failureCode='send_outcome_unknown';job.failureReason='Результат отправки неизвестен — проверьте канал вручную';job.unknownAt=timestamp;job.updatedAt=timestamp;clearJobLease(job);
+        if(c){if(c.mode!=='waiting')transfer(state,c,job.failureReason,undefined,true);pauseWaiting(c,job.failureReason);}
+      }else if(!c){job.stage='done';job.completedAt=timestamp;clearJobLease(job);}
+      else{
+        const attempts=Number.isSafeInteger(job.generationAttempts)?job.generationAttempts:0;
+        if(attempts>=MAX_AI_GENERATION_ATTEMPTS){
+          job.stage='dead_letter';job.failureCode='ai_worker_lease_expired';job.failureReason='Обработка ИИ прервалась несколько раз — проверьте диалог вручную';job.deadLetterAt=timestamp;job.updatedAt=timestamp;clearJobLease(job);
+          if(c.mode==='waiting')pauseWaiting(c,job.failureReason);else transfer(state,c,job.failureReason,undefined,true);
+        }else{
+          job.stage='queued';job.nextAttemptAt=now+aiRetryDelay(Math.max(1,attempts));job.lastFailureCode='ai_worker_lease_expired';job.lastFailureReason='Обработка ИИ прервалась; безопасная повторная попытка запланирована';job.updatedAt=timestamp;clearJobLease(job);
+        }
+      }
     }
-    if(state.jobs.some(j=>['generating','sending'].includes(j.stage)))return null;
-    const job=state.jobs.find(j=>j.stage==='queued');if(!job)return null;
+    const activeChats=new Set(state.jobs.filter(job=>['generating','sending'].includes(job.stage)).map(job=>job.chatId));
+    const job=state.jobs.find(row=>row.stage==='queued'&&Number(row.nextAttemptAt||0)<=now&&!activeChats.has(row.chatId));if(!job)return null;
     const c=state.conversations[job.chatId],waiting=job.kind==='waiting_reply',expected=waiting?'waiting':'ai';
-    if(!c){job.stage='done';return {skip:true};}
+    if(!c){job.stage='done';job.completedAt=timestamp;clearJobLease(job);return {skip:true};}
     const activeSettings=aiSettings.current(state);
     if(job.kind!=='notice'&&(job.settingsVersion??0)!==activeSettings.version){
-      if(c.mode==='waiting')pauseWaiting(c,'Настройки ИИ изменились: проверьте диалог');else transfer(state,c,'Настройки ИИ изменились: проверьте диалог');job.stage='done';return {skip:true};
+      if(c.mode==='waiting')pauseWaiting(c,'Настройки ИИ изменились: проверьте диалог');else transfer(state,c,'Настройки ИИ изменились: проверьте диалог');job.stage='done';job.completedAt=timestamp;clearJobLease(job);return {skip:true};
     }
+    const originalCreatedAt=Date.parse(job.createdAt);if(!Number.isFinite(originalCreatedAt))job.createdAt=timestamp;
+    const queueWaitMs=Number.isFinite(originalCreatedAt)?Math.max(0,now-originalCreatedAt):0;
+    job.lastQueueWaitMs=queueWaitMs;job.lastClaimedAt=timestamp;job.updatedAt=timestamp;
     if(job.kind==='notice'){
       const fixedUrgentNotice=job.urgent&&emergency(c.messages.filter(m=>m.direction==='in').at(-1)?.text);
-      if(initial(c).mode!=='waiting'||!channelConfigured(c.channel||'telegram')||!autoEnabled||(ai.configError&&!fixedUrgentNotice)||c.waitingPaused){job.stage='done';return {skip:true};}
-      const notice=queueHandoffNotice(c,job), owner=crypto.randomUUID();job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='sending';
-      state.sends[job.id]={chatId:c.id,status:'pending',at:new Date().toISOString()};
-      return {jobId:job.id,owner,chatId:c.id,channel:c.channel||'telegram',channelAddress:c.channelAddress||c.id,providerConversationId:c.providerConversationId,emailSubject:c.emailSubject,replyToMessageId:c.replyToMessageId,emailReferences:c.emailReferences,notice:true,text:notice.text,asked:notice.asked,before:c.messages.filter(m=>m.direction==='in').at(-1)?.id};
+      if(initial(c).mode!=='waiting'||!channelConfigured(c.channel||'telegram')||!autoEnabled||(ai.configError&&!fixedUrgentNotice)||c.waitingPaused){job.stage='done';job.completedAt=timestamp;return {skip:true};}
+      const notice=queueHandoffNotice(c,job),owner=crypto.randomUUID();job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='sending';job.sendKey=job.id;job.lastSendStartedAt=timestamp;
+      state.sends[job.id]={chatId:c.id,status:'pending',at:timestamp};
+      return {jobId:job.id,owner,chatId:c.id,channel:c.channel||'telegram',channelAddress:c.channelAddress||c.id,providerConversationId:c.providerConversationId,emailSubject:c.emailSubject,replyToMessageId:c.replyToMessageId,emailReferences:c.emailReferences,notice:true,text:notice.text,asked:notice.asked,before:c.messages.filter(m=>m.direction==='in').at(-1)?.id,queueWaitMs};
     }
-    if(initial(c).mode!==expected||(waiting&&c.waitingPaused)){job.stage='done';return {skip:true};}
+    if(initial(c).mode!==expected||(waiting&&c.waitingPaused)){job.stage='done';job.completedAt=timestamp;clearJobLease(job);return {skip:true};}
     const fixedUrgentReply=waiting&&job.urgent&&typeof job.reply==='string'&&!!job.reply;
     if(!channelConfigured(c.channel||'telegram')||(!fixedUrgentReply&&ai.configError)){
       if(!waiting)transfer(state,c,ai.configError||'Канал не настроен или не готов для автоответа');
       else if(ai.configError)waitingIssue(c,'ИИ не настроен: автоматический ответ недоступен');
-      job.stage='done';return {skip:true};
+      job.stage='done';job.completedAt=timestamp;clearJobLease(job);return {skip:true};
     }
-    const owner=crypto.randomUUID();job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='generating';
-    return {jobId:job.id,owner,chatId:c.id,channel:c.channel||'telegram',channelAddress:c.channelAddress||c.id,providerConversationId:c.providerConversationId,emailSubject:c.emailSubject,replyToMessageId:c.replyToMessageId,emailReferences:c.emailReferences,waiting,expected,version:c.modeVersion||0,settingsVersion:activeSettings.version,clinic:activeSettings.config,kind:job.kind,reply:job.reply,urgent:!!job.urgent,history:context(c),updateId:job.updateId};
+    const owner=crypto.randomUUID(),generationAttempts=(Number.isSafeInteger(job.generationAttempts)?job.generationAttempts:0)+1;
+    job.owner=owner;job.leaseUntil=now+LEASE_MS;job.stage='generating';job.generationAttempts=generationAttempts;job.lastGenerationStartedAt=timestamp;
+    return {jobId:job.id,owner,chatId:c.id,channel:c.channel||'telegram',channelAddress:c.channelAddress||c.id,providerConversationId:c.providerConversationId,emailSubject:c.emailSubject,replyToMessageId:c.replyToMessageId,emailReferences:c.emailReferences,waiting,expected,version:c.modeVersion||0,settingsVersion:activeSettings.version,clinic:activeSettings.config,kind:job.kind,reply:job.reply,urgent:!!job.urgent,history:context(c),updateId:job.updateId,queueWaitMs,generationAttempt:generationAttempts};
   });}
   async function generate(task){
     if(ai.configError&&!task.urgent)return {unconfigured:true};
     try {
       return {decision:task.kind==='intake'||(task.waiting&&task.reply)?{action:'reply',reply:task.reply,reason:'',summary:''}:await ai.decide(task.history,{waiting:task.waiting,clinic:task.clinic})};
-    }catch(e){return {failure:aiFailureReason(e,config.aiProvider)};}
+    }catch(e){return {failure:aiFailureReason(e,config.aiProvider),retryable:retryableAiError(e)};}
   }
   async function prepareSend(task,outcome){return store.transact(state=>{
-    const job=owned(state,task),c=state.conversations[task.chatId];
+    const job=owned(state,task),c=state.conversations[task.chatId],current=Date.now(),timestamp=new Date(current).toISOString();
     if(!job||job.stage!=='generating'||!c)return null;
-    if(job.leaseUntil<=Date.now()){job.stage='done';if(c.mode==='waiting')pauseWaiting(c,'Обработка прервалась: проверьте диалог и возможную отправку');else transfer(state,c,'Обработка прервалась: проверьте диалог и возможную отправку',undefined,true);return null;}
-    if(c.mode!==task.expected||(c.modeVersion||0)!==task.version||(task.waiting&&c.waitingPaused)){job.stage='done';return null;}
-    if(aiSettings.current(state).version!==task.settingsVersion){if(task.waiting)pauseWaiting(c,'Настройки ИИ изменились: проверьте диалог');else transfer(state,c,'Настройки ИИ изменились: проверьте диалог');job.stage='done';return null;}
+    const generationStarted=Date.parse(job.lastGenerationStartedAt);if(Number.isFinite(generationStarted))job.lastGenerationLatencyMs=Math.max(0,current-generationStarted);
+    if(job.leaseUntil<=current){job.stage='queued';job.nextAttemptAt=current+aiRetryDelay(job.generationAttempts||1);job.lastFailureCode='ai_worker_lease_expired';job.lastFailureReason='Обработка ИИ прервалась; безопасная повторная попытка запланирована';job.updatedAt=timestamp;clearJobLease(job);return null;}
+    if(c.mode!==task.expected||(c.modeVersion||0)!==task.version||(task.waiting&&c.waitingPaused)){job.stage='done';job.completedAt=timestamp;clearJobLease(job);return null;}
+    if(aiSettings.current(state).version!==task.settingsVersion){if(task.waiting)pauseWaiting(c,'Настройки ИИ изменились: проверьте диалог');else transfer(state,c,'Настройки ИИ изменились: проверьте диалог');job.stage='done';job.completedAt=timestamp;clearJobLease(job);return null;}
     let decision=outcome.decision;
-    if(outcome.unconfigured){if(task.waiting)waitingIssue(c,'ИИ не настроен: автоматический ответ недоступен');else transfer(state,c,'ИИ не настроен или канал не готов для автоответа');job.stage='done';return null;}
-    if(outcome.failure){if(task.waiting){waitingIssue(c,outcome.failure);decision={action:'reply',reply:WAITING_FALLBACK,reason:'',summary:''};}else{transfer(state,c,outcome.failure);job.stage='done';return null;}}
-    if(!task.urgent&&state.jobs.some(next=>next.chatId===c.id&&next.stage==='queued'&&next.kind!=='notice')){job.stage='done';return null;}
+    if(outcome.unconfigured){if(task.waiting)waitingIssue(c,'ИИ не настроен: автоматический ответ недоступен');else transfer(state,c,'ИИ не настроен или канал не готов для автоответа');job.stage='done';job.completedAt=timestamp;clearJobLease(job);return null;}
+    if(outcome.failure){
+      if(outcome.retryable&&job.generationAttempts<MAX_AI_GENERATION_ATTEMPTS){job.stage='queued';job.nextAttemptAt=current+aiRetryDelay(job.generationAttempts);job.lastFailureCode='ai_provider_error';job.lastFailureReason=String(outcome.failure).slice(0,300);job.updatedAt=timestamp;clearJobLease(job);return null;}
+      if(task.waiting){waitingIssue(c,outcome.failure);decision={action:'reply',reply:WAITING_FALLBACK,reason:'',summary:''};}
+      else{transfer(state,c,outcome.failure);job.stage='done';job.completedAt=timestamp;clearJobLease(job);return null;}
+    }
+    if(!task.urgent&&state.jobs.some(next=>next.chatId===c.id&&next.stage==='queued'&&next.kind!=='notice')){job.stage='done';job.completedAt=timestamp;clearJobLease(job);return null;}
     if(decision.action==='handoff'||!decision.reply.trim()||decision.reply.length>3500||riskyOutput(decision.reply)){
       if(task.waiting)decision={action:'reply',reply:WAITING_FALLBACK,reason:'',summary:''};
-      else{transfer(state,c,decision.reason||'Ответ ИИ требует проверки',decision.summary?'Сводка ИИ (требует проверки): '+decision.summary:undefined);job.stage='done';return null;}
+      else{transfer(state,c,decision.reason||'Ответ ИИ требует проверки',decision.summary?'Сводка ИИ (требует проверки): '+decision.summary:undefined);job.stage='done';job.completedAt=timestamp;clearJobLease(job);return null;}
     }
     const key='auto_'+String(task.updateId);
-    if(state.sends[key]){if(task.waiting)pauseWaiting(c,'Результат прежней отправки не подтверждён');else transfer(state,c,'Результат прежней отправки не подтверждён',undefined,true);job.stage='done';return null;}
-    job.stage='sending';job.leaseUntil=Date.now()+LEASE_MS;state.sends[key]={chatId:c.id,status:'pending',at:new Date().toISOString()};
+    if(state.sends[key]){if(task.waiting)pauseWaiting(c,'Результат прежней отправки не подтверждён');else transfer(state,c,'Результат прежней отправки не подтверждён',undefined,true);job.stage='done';job.completedAt=timestamp;clearJobLease(job);return null;}
+    job.stage='sending';job.sendKey=key;job.leaseUntil=current+LEASE_MS;job.lastSendStartedAt=timestamp;job.updatedAt=timestamp;
+    state.sends[key]={chatId:c.id,status:'pending',at:timestamp,provider:task.channel||'telegram'};
     return {...task,key,text:decision.reply.trim(),asked:contactQuestion(decision.reply),before:c.messages.filter(m=>m.direction==='in').at(-1)?.id};
   });}
   async function deliver(task){
     let result;try{result=await sendChannel(task.channel||'telegram',{id:task.chatId,channel:task.channel||'telegram',channelAddress:task.channelAddress,providerConversationId:task.providerConversationId,emailSubject:task.emailSubject,replyToMessageId:task.replyToMessageId,emailReferences:task.emailReferences},task.text);}catch(_){result=null;}
     await store.transact(state=>{
       const job=owned(state,task),c=state.conversations[task.chatId];if(!job||job.stage!=='sending'||!c)return;
-      const key=task.notice?task.jobId:task.key;
-      if(!result||!result.ok){state.sends[key].status=result?'failed':'unknown';const issue=result?channelName(task.channel||'telegram')+' не подтвердил отправку ответа':'Результат отправки неизвестен — проверьте '+channelName(task.channel||'telegram');if(c.mode==='waiting')pauseWaiting(c,issue);else transfer(state,c,issue,undefined,true);job.stage='done';return;}
-      state.sends[key].status='sent';updateEmailReply(state,c,result);
+      const key=task.notice?task.jobId:task.key,entry=state.sends[key],current=Date.now(),timestamp=new Date(current).toISOString();
+      const sendStarted=Date.parse(job.lastSendStartedAt||entry?.at);if(Number.isFinite(sendStarted))job.lastSendLatencyMs=Math.max(0,current-sendStarted);
+      job.updatedAt=timestamp;
+      if(!result||!result.ok){
+        const uncertain=!result,issue=uncertain?'Результат отправки неизвестен — проверьте '+channelName(task.channel||'telegram')+' вручную':channelName(task.channel||'telegram')+' не подтвердил отправку ответа';
+        if(entry){entry.status=uncertain?'unknown':'failed';entry.updatedAt=timestamp;entry.errorCode=uncertain?'send_outcome_unknown':'channel_rejected';}
+        job.stage=uncertain?'unknown':'done';job.failureCode=uncertain?'send_outcome_unknown':'channel_rejected';job.failureReason=issue;
+        if(uncertain)job.unknownAt=timestamp;else job.completedAt=timestamp;clearJobLease(job);
+        if(c.mode!=='waiting')transfer(state,c,issue,undefined,true);pauseWaiting(c,issue);return;
+      }
+      if(entry){entry.status='sent';entry.sentAt=timestamp;entry.updatedAt=timestamp;}
+      updateEmailReply(state,c,result);
       if(task.asked&&c.messages.filter(m=>m.direction==='in').at(-1)?.id===task.before)c.awaitingContactReply=task.asked;
-      c.messages.push({id:providerMessageId(result,key),direction:'out',author:task.notice?'system':'ai',text:task.text,at:new Date().toISOString(),channel:task.channel||'telegram'});job.stage='done';
+      c.messages.push({id:providerMessageId(result,key),direction:'out',author:task.notice?'system':'ai',text:task.text,at:timestamp,channel:task.channel||'telegram'});job.stage='done';job.completedAt=timestamp;clearJobLease(job);
     });
   }
   function processInboundMessage(state,message){
@@ -293,14 +336,14 @@ function createServer(options={}) {
     if(c.mode==='waiting'&&reason){waitingIssue(c,reason);if(custom)autoAssign(state,c,custom.assigneeUserId);}
     if(c.mode==='waiting'&&autoEnabled&&channelConfigured(channel)&&!c.waitingPaused){
       state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind==='waiting_reply'&&!j.urgent).forEach(j=>j.stage='done');
-      state.jobs.push({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'waiting_reply',reply:!hasText?'Вложение передано сотруднику. Содержимое не обработано; откройте сообщение во внешнем канале.':emergency(text)?safetyReply(text,reason):'',urgent:emergency(text),settingsVersion:settings.version,stage:'queued'});
+      state.jobs.push(queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'waiting_reply',reply:!hasText?'Вложение передано сотруднику. Содержимое не обработано; откройте сообщение во внешнем канале.':emergency(text)?safetyReply(text,reason):'',urgent:emergency(text),settingsVersion:settings.version,stage:'queued'}));
     }
     if(c.mode==='ai'){
       if(newLeadFollowUp)transfer(state,c,reason||'Новое обращение о записи или стоимости — требуется проверка сотрудника',undefined,true,custom?.assigneeUserId);
       else if(reason)transfer(state,c,reason,undefined,false,custom?.assigneeUserId);else if(!channelConfigured(channel))transfer(state,c,'Канал не включён или не готов для автоответа: нужен сотрудник');else{
         const intake=routeIntake(c,text,settings.config.wording);
-        if(intake){state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind!=='notice').forEach(j=>j.stage='done');if(intake.handoff)transfer(state,c,intake.handoff);else state.jobs.push({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'intake',reply:intake.reply,settingsVersion:settings.version,stage:'queued'});}
-        else state.jobs.push({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,settingsVersion:settings.version,stage:'queued'});
+        if(intake){state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind!=='notice').forEach(j=>j.stage='done');if(intake.handoff)transfer(state,c,intake.handoff);else state.jobs.push(queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'intake',reply:intake.reply,settingsVersion:settings.version,stage:'queued'}));}
+        else state.jobs.push(queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,settingsVersion:settings.version,stage:'queued'}));
       }
     }
     if(hasText&&bookingQuestion(text))ensureBookingChangeTask(state,c);
@@ -401,13 +444,32 @@ function createServer(options={}) {
     };
     const task=integrationApplyQueue.then(apply,apply);integrationApplyQueue=task.catch(()=>{});return task;
   }
-  let processing=false,closed=false;
-  function schedule(){if(!closed&&!testOrganizations&&!tenantStore)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди ИИ')));}
-  async function drain(){
-    if(processing||closed||tenantStore)return;processing=true;
-    try{while(!closed){const task=await claimJob();if(!task)break;if(task.skip)continue;if(task.notice){await deliver(task);continue;}const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);}}
-    finally{processing=false;}
+  let closed=false;
+  async function extendJobLease(task){
+    return store.transact(state=>{
+      const job=state.jobs.find(row=>row.id===task.jobId&&row.owner===task.owner&&row.chatId===task.chatId&&['generating','sending'].includes(row.stage)),current=Date.now();
+      if(!job||!Number.isFinite(job.leaseUntil)||job.leaseUntil<=current)return false;
+      if(job.stage==='sending'){
+        const sendKey=job.sendKey||(job.kind==='notice'?job.id:'auto_'+String(job.updateId??'')),entry=state.sends?.[sendKey];
+        if(!entry||entry.status!=='pending')return false;
+      }
+      job.leaseUntil=current+LEASE_MS;job.lastHeartbeatAt=new Date(current).toISOString();return true;
+    });
   }
+  async function processQueueTask(task){
+    let heartbeatPending=null;
+    const heartbeat=setInterval(()=>{
+      if(heartbeatPending)return;
+      heartbeatPending=extendJobLease(task).catch(()=>{console.error('AI worker lease heartbeat failed.');return false;}).finally(()=>{heartbeatPending=null;});
+    },LEASE_HEARTBEAT_MS);heartbeat.unref();
+    try{
+      if(task.notice){await deliver(task);return;}
+      const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);
+    }finally{clearInterval(heartbeat);if(heartbeatPending)await heartbeatPending.catch(()=>{});}
+  }
+  const {createAiWorkerPool}=require('./workflow/ai-worker-pool');
+  const aiWorkerPool=tenantStore?null:createAiWorkerPool({claim:claimJob,execute:processQueueTask,concurrency:config.aiWorkerPoolEnabled?config.aiWorkerConcurrency:1,onError:()=>console.error('AI worker pool failed.'),onMetric:metric=>console.info('AI worker metric:',JSON.stringify(metric))});
+  function schedule(){if(!closed&&!testOrganizations&&!tenantStore)setImmediate(()=>aiWorkerPool.tick().catch(()=>console.error('Ошибка очереди ИИ')));}
   const integrationInitPromise=store.ready.then(async()=>{
     if(tenantStore||testOrganizations){integrationsInitialized=true;integrationSource='unavailable';return;}
     const stored=await store.transact(state=>({cipher:state.integrationSettingsCipher||null,restoreDrill:state.integrationsDisabledForRestoreDrill===true}));
@@ -859,6 +921,6 @@ function createServer(options={}) {
     if(typeof store.inspect!=='function')throw Error('restricted_staff_mode_read_only_preflight_unavailable');
     const report=await store.inspect(state=>restrictedRoles.readiness(state,aiSettings.current(state).config));
     if(!restrictedRoles.readyToEnable(report))throw Error('restricted_staff_mode_preflight_failed');
-  });Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;workerTimers.forEach(timer=>clearInterval(timer));mailru.close();telegramUser.close().catch(()=>{}).finally(()=>store.close().catch(()=>{}));});return server;
+  });Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;workerTimers.forEach(timer=>clearInterval(timer));const legacyAiStopped=aiWorkerPool?aiWorkerPool.stop().catch(()=>{}):Promise.resolve();mailru.close();telegramUser.close().catch(()=>{}).finally(()=>{legacyAiStopped.finally(()=>store.close().catch(()=>{}));});});return server;
 }
 module.exports={createServer};
