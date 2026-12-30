@@ -18,7 +18,7 @@ CRM поддерживает по одному подключению на Teleg
 
 После включения CRM подключается по MTProto и принимает новые входящие личные сообщения, доступные этой сессии. История существующих чатов не импортируется; пропущенные во время перезапуска обновления могут догружаться по сохранённому курсору. Группы и каналы не импортируются; вложения остаются в Telegram. Курсор и ограниченный кэш Telegram-пиров хранятся вместе с состоянием CRM, поэтому для Render нужна постоянная PostgreSQL, а несколько инстансов с одной сессией не рекомендуются.
 
-`TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` как глобальные настройки не поддерживаются: удалите прежние значения из Render. В обычном/legacy режиме Bot API fallback и webhook отключены. Отдельный manager-only tenant Bot API webhook реализован только для явного `CRM_STORAGE_MODE=tenant`; для подготовки ключа, схемы и ограничения inbound-only см. [TEN-04/05](tenant-telegram-bots.md). Он не включает исходящую отправку и не означает production-приёмку.
+`TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` как глобальные настройки не поддерживаются: удалите прежние значения из Render. В обычном/legacy режиме Bot API fallback и webhook отключены. Отдельный manager-only tenant Bot API webhook и AI worker реализованы только для явного `CRM_STORAGE_MODE=tenant`; исходящий AI доступен только через активного tenant Telegram-бота и отдельный ledger, а ручной tenant send и другие каналы не поддерживаются. Подготовка двух encryption keys/schema и ограничения описаны в [TEN-04/05 + AI-02/03 runbook](tenant-telegram-bots.md). Кодовая реализация не означает production-приёмку.
 
 ## VK — сообщество, не личная страница
 

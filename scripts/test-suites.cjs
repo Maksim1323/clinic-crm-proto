@@ -36,7 +36,12 @@ const PROVIDER_TESTS=Object.freeze([
  'integration-smoke-telegram-user.test.cjs',
  'security-integration.test.cjs',
  'telegram-user-account.test.cjs',
- 'telegram-user-routes.test.cjs'
+ 'telegram-user-routes.test.cjs',
+ 'tenant-ai-api.test.cjs',
+ 'tenant-ai-provider.test.cjs',
+ 'tenant-ai-scheduler.test.cjs',
+ 'tenant-ai-ui.test.cjs',
+ 'tenant-ai-worker.test.cjs'
 ]);
 const DATABASE_ENV_NAMES=Object.freeze([...new Set(Object.values(DATABASE_TESTS).flat())].sort());
 const EXACT_DATABASES=Object.freeze({

@@ -19,7 +19,7 @@ test('tenant API resolves scope from session and blocks shared global resources'
  const f=fixtures();let scheduleCalls=0;const server=createServer({tenantStore:f.store,env:{STAFF_PASSWORD_VAULT_KEY:'a1'.repeat(32),INTEGRATION_SECRETS_KEY:'b2'.repeat(32),GEMINI_API_KEY:'synthetic-global-key'},fetch:f.fetch,externalScheduleDependencies:{fetch:async()=>{scheduleCalls++;throw Error('unexpected_external_schedule_call');}}});try{
  assert.equal((await request(server,'/health')).status,200);const status=await request(server,'/api/auth/status');assert.equal(status.data.clinicNameRequired,true);assert.equal(status.data.registrationAvailable,true);
  assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass'})).status,400);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'wrong'})).status,401);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'Один'})).status,200);
- const channels=await request(server,'/api/channels','GET',null,f.a.token);assert.equal(channels.status,200);assert.equal(channels.data.aiAutoReplyEnabled,false);assert(channels.data.items.every(item=>!item.configured&&!item.enabled));
+ const channels=await request(server,'/api/channels','GET',null,f.a.token);assert.equal(channels.status,200);assert.equal(channels.data.aiAutoReplyEnabled,true);assert(channels.data.items.every(item=>!item.configured&&!item.enabled));
  for(const token of [f.a.token,f.b.token]){
   assert.equal((await request(server,'/api/manage/integrations','GET',null,token)).status,503);
   assert.equal((await request(server,'/api/manage/integrations','PUT',{expectedVersion:0,settings:{}},token)).status,503);
@@ -73,7 +73,7 @@ test('tenant bot management API is session-scoped and its signed route ignores t
   async rotateForToken(token,botToken,options){calls.push(['rotate',token,botToken,options]);return {connected:true,status:'active'};},
   async disconnectForToken(token,options){calls.push(['disconnect',token,options]);return {connected:false,status:'disabled'};},
   async reconcileForToken(token){calls.push(['reconcile',token]);return {connected:true,status:'active'};},
-  async processWebhook(receivedRoute,receivedSecret,update,processUpdate){const found=routes.get(receivedRoute);if(!found||receivedSecret!==found.secret)throw Error('invalid_webhook');const next=structuredClone(found.clinic.state),result=processUpdate(next,update);found.clinic.state=next;return result;}
+  async processWebhook(receivedRoute,receivedSecret,update,processUpdate){const found=routes.get(receivedRoute);if(!found||receivedSecret!==found.secret)throw Error('invalid_webhook');const next=structuredClone(found.clinic.state),result=processUpdate(next,update,{organizationId:'org_'+'a'.repeat(32),botId:'123456',botRevision:1,botStatus:'active',routeStatus:'active',routeId:receivedRoute});found.clinic.state=next;return result;}
  };
  const server=createServer({tenantStore:f.store,tenantBotRegistry:registry,env:{}});try{
   assert.equal((await request(server,'/api/manage/telegram/bot')).status,401);
@@ -88,7 +88,7 @@ test('tenant bot management API is session-scoped and its signed route ignores t
   const update={update_id:987,message:{message_id:987,chat:{id:333,type:'private'},text:'Синтетический входящий запрос'},organizationId:f.bid};
   assert.equal((await request(server,'/api/telegram/webhook/'+route,'POST',update,'',{'x-telegram-bot-api-secret-token':'wrong'})).status,403);
   assert.equal((await request(server,'/api/telegram/webhook/'+route,'POST',update,'',{'x-telegram-bot-api-secret-token':secret})).status,200);
-  assert(f.a.state.conversations['333']);assert.equal(f.b.state.conversations['333'],undefined);assert.equal(f.a.state.conversations['333'].messages.at(-1).text,'Синтетический входящий запрос');
+  assert(f.a.state.conversations['333']);assert.equal(f.b.state.conversations['333'],undefined);assert.equal(f.a.state.conversations['333'].messages.at(-1).text,'Синтетический входящий запрос');assert(f.a.state.jobs.some(job=>job.tenantId==='org_'+'a'.repeat(32)&&job.kind==='notice'&&job.stage==='queued'),'tenant webhook jobs must carry server-resolved organization scope');
   assert.equal((await request(server,'/api/telegram/webhook/'+route,'GET')).status,405);
   assert(!JSON.stringify((await request(server,'/api/manage/telegram/bot','GET',null,f.a.token)).data).includes('123456:'+'a'.repeat(35)));
  }finally{server.emit('close');}

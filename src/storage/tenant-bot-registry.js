@@ -8,6 +8,7 @@ const {verifyTelegramBot}=require('../integrations/telegram-bot-verification');
 const {createTelegram}=require('../integrations/telegram');
 const botCrypto=require('./tenant-bot-crypto');
 const TOKEN=/^[A-Za-z0-9_-]{43}$/;
+const ORG=/^org_[a-f0-9]{32}$/;
 const ROUTE=/^[A-Za-z0-9_-]{43}$/;
 const SECRET=/^[A-Za-z0-9_-]{1,256}$/;
 const CHECK_ORG='org_'+'0'.repeat(32),CHECK_BOT='99999',CHECK_TOKEN=CHECK_BOT+':'+'c'.repeat(32);
@@ -140,9 +141,11 @@ function createTenantBotRegistry({pool,key,external,webhookBaseUrl}){
   return true;
  }
  function recentOperation(row){const timestamp=row.operation_started_at instanceof Date?row.operation_started_at.getTime():Date.parse(row.operation_started_at);return Number.isFinite(timestamp)&&Date.now()-timestamp<OPERATION_GRACE_MS;}
+ function assertNoAiSend(state){if(Array.isArray(state.jobs)&&state.jobs.some(job=>job?.stage==='sending'))throw Error('bot_send_pending');}
  async function reserveConnect(ref,sessionToken,{botId,botToken,url,secret,previousWebhookPresent,kind}){
   const op=operationId(),route=routeId();
   let value;try{value=await lockedManager(ref,sessionToken,async(c,state,actor)=>{
+   assertNoAiSend(state);
    const existingResult=await selectBot(c,ref.organization_id),existing=existingResult.rows[0];
    if(existing&&['pending','unknown'].includes(existing.status))throw Error('webhook_result_unresolved');
    if(existing?.status==='active'&&kind!=='rotate')throw Error('bot_already_connected');
@@ -164,6 +167,7 @@ function createTenantBotRegistry({pool,key,external,webhookBaseUrl}){
  }
  async function reserveDisable(ref,sessionToken,botId){
   const op=operationId();return lockedManager(ref,sessionToken,async(c,state,actor)=>{
+   assertNoAiSend(state);
    const found=await selectBot(c,ref.organization_id);if(found.rowCount!==1||found.rows[0].bot_id!==botId||found.rows[0].status!=='active')throw Error('webhook_result_unresolved');
    const row=found.rows[0];await c.query("UPDATE crm_tenant.bots SET status='pending',operation_id=$2,operation_kind='disable',operation_started_at=now(),updated_at=now() WHERE organization_id=$1",[ref.organization_id,op]);
    identity.audit(state,actor,'telegram_bot_disable_requested','integration','telegram');await saveOrganization(c,ref.organization_id,state);
@@ -240,6 +244,7 @@ function createTenantBotRegistry({pool,key,external,webhookBaseUrl}){
   if(['pending','unknown'].includes(current.status))throw Error('webhook_result_unresolved');
   if(current.status==='staged'){
    return lockedManager(snapshot.reference,sessionToken,async(c,state,actor)=>{
+    assertNoAiSend(state);
     const found=await selectBot(c,snapshot.organizationId);if(found.rowCount!==1||found.rows[0].bot_id!==current.bot_id||found.rows[0].status!=='staged')throw Error('webhook_result_unresolved');
     await c.query("UPDATE crm_tenant.bots SET status='disabled',token_box=NULL,previous_webhook_present=false,revision=revision+1,updated_at=now() WHERE organization_id=$1",[snapshot.organizationId]);
     identity.audit(state,actor,'telegram_bot_disabled','integration','telegram');await saveOrganization(c,snapshot.organizationId,state);return {connected:false,status:'disabled'};
@@ -250,6 +255,7 @@ function createTenantBotRegistry({pool,key,external,webhookBaseUrl}){
   if(url&&!known.has(url)&&!confirmExternalWebhook)throw Error('webhook_ownership_mismatch');
   if(!url){
    return lockedManager(snapshot.reference,sessionToken,async(c,state,actor)=>{
+    assertNoAiSend(state);
     const found=await selectBot(c,snapshot.organizationId);if(found.rowCount!==1||found.rows[0].bot_id!==current.bot_id||found.rows[0].status!=='active')throw Error('webhook_result_unresolved');
     await c.query('DELETE FROM crm_tenant.bot_routes WHERE organization_id=$1 AND bot_id=$2',[snapshot.organizationId,current.bot_id]);
     await c.query("UPDATE crm_tenant.bots SET status='disabled',token_box=NULL,previous_webhook_present=false,revision=revision+1,updated_at=now() WHERE organization_id=$1",[snapshot.organizationId]);
@@ -261,6 +267,7 @@ function createTenantBotRegistry({pool,key,external,webhookBaseUrl}){
  async function claimReconcile(sessionToken){
   const ref=await sessionReference(sessionToken);
   return lockedManager(ref,sessionToken,async(c,state)=>{
+   assertNoAiSend(state);
    const found=await selectBot(c,ref.organization_id);if(found.rowCount!==1)throw Error('bot_not_connected');const row=found.rows[0];
    if(row.status==='active')return {done:{connected:true,status:'active'}};
    if(row.status==='disabled')return {done:{connected:false,status:'disabled'}};
@@ -284,6 +291,18 @@ function createTenantBotRegistry({pool,key,external,webhookBaseUrl}){
   if(!row)return {connected:false,status:'not_configured'};
   return {connected:row.status==='active',status:row.status==='staged'?'not_configured':row.status};
  }
+ async function channelReadyForToken(sessionToken){
+  await ensureKey();const ref=await sessionReference(sessionToken);
+  const result=await pool.query('SELECT status FROM crm_tenant.bots WHERE organization_id=$1',[ref.organization_id]);
+  return result.rowCount===1&&result.rows[0].status==='active';
+ }
+ async function credentialsForWorker(organizationId){
+  if(!ORG.test(organizationId))throw Error('invalid_tenant_worker_scope');await ensureKey();
+  const result=await pool.query("SELECT bot_id,revision,token_box,status FROM crm_tenant.bots WHERE organization_id=$1",[organizationId]);
+  if(result.rowCount!==1||result.rows[0].status!=='active')return null;
+  const row=result.rows[0];try{return {organizationId,botId:row.bot_id,revision:Number(row.revision),token:botCrypto.unseal(key,organizationId,row.bot_id,Number(row.revision),row.token_box)};}
+  catch(_){throw Error('bot_credentials_unavailable');}
+ }
  async function processWebhook(route,secret,update,processUpdate){
   if(typeof route!=='string'||!ROUTE.test(route)||typeof processUpdate!=='function')throw Error('invalid_webhook');
   if(!update||typeof update!=='object'||Array.isArray(update)||!Number.isSafeInteger(update.update_id)||update.update_id<0)throw Error('invalid_update');
@@ -299,13 +318,14 @@ function createTenantBotRegistry({pool,key,external,webhookBaseUrl}){
    const reserved=await c.query('INSERT INTO crm_tenant.bot_updates(bot_id,update_id) VALUES($1,$2) ON CONFLICT(bot_id,update_id) DO NOTHING RETURNING bot_id',[row.bot_id,String(update.update_id)]);
    if(reserved.rowCount!==1)return {status:200,data:{ok:true}};
    const state=organization.rows[0].payload;if(state.jobs===undefined)state.jobs=[];
-   const result=processUpdate(state,update);if(result&&typeof result.then==='function')throw Error('async_webhook_transaction_forbidden');
+   const tenantContext={organizationId,botId:row.bot_id,botRevision:Number(row.revision),botStatus:row.bot_status,routeStatus:row.status,routeId:route};
+   const result=processUpdate(state,update,tenantContext);if(result&&typeof result.then==='function')throw Error('async_webhook_transaction_forbidden');
    if(!result||!Number.isInteger(result.status)||result.status<200||result.status>=300){const rejected=Error('webhook_update_rejected');rejected.response=result;throw rejected;}
    const saved=await c.query('UPDATE crm_tenant.organizations SET payload=$2::jsonb,revision=revision+1 WHERE id=$1 RETURNING payload',[organizationId,JSON.stringify(state)]);
    if(saved.rowCount!==1||!isDeepStrictEqual(saved.rows[0].payload,state))throw Error('tenant_roundtrip_mismatch');
    return result;
   });}catch(e){if(e.response)return e.response;throw e;}
  }
- return {ready:ensureKey,connectForToken,rotateForToken,disconnectForToken,reconcileForToken,statusForToken,processWebhook};
+ return {ready:ensureKey,connectForToken,rotateForToken,disconnectForToken,reconcileForToken,statusForToken,channelReadyForToken,credentialsForWorker,processWebhook};
 }
 module.exports={initializeBotSchema,createTenantBotRegistry};

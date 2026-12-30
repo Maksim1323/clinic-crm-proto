@@ -34,6 +34,9 @@ const restrictedRoles=require('./workflow/restricted-role-routes');
 const managementOverview=require('./workflow/management-overview');
 const managementFinance=require('./workflow/management-finance');
 const integrationSettings=require('./workflow/integration-settings');
+const tenantAiProvider=require('./workflow/tenant-ai-provider');
+const {createTenantAiWorker}=require('./workflow/tenant-ai-worker');
+const {createTenantAiScheduler}=require('./workflow/tenant-ai-scheduler');
 const tenantBotCrypto=require('./storage/tenant-bot-crypto');
 const {isDeepStrictEqual}=require('node:util');
 
@@ -80,9 +83,15 @@ function createServer(options={}) {
   if(tenantBotRegistry&&!tenantStore)throw Error('tenant_bot_registry_requires_tenant_store');
   if(tenantStore&&env.TENANT_BOT_ENCRYPTION_KEY){
     const key=tenantBotCrypto.keyFromEnv(env.TENANT_BOT_ENCRYPTION_KEY);
+    if(integrationSecretsKey&&crypto.timingSafeEqual(key,integrationSecretsKey))throw Error('tenant_encryption_keys_must_be_distinct');
     if(!tenantBotRegistry){if(typeof tenantStore.createBotRegistry!=='function')throw Error('tenant_bot_registry_unavailable');tenantBotRegistry=tenantStore.createBotRegistry({key,external,webhookBaseUrl:config.telegramWebhookBaseUrl});}
   }
   if(tenantBotRegistry&&(!tenantStore||typeof tenantBotRegistry.ready!=='function'||typeof tenantBotRegistry.connectForToken!=='function'||typeof tenantBotRegistry.rotateForToken!=='function'||typeof tenantBotRegistry.disconnectForToken!=='function'||typeof tenantBotRegistry.reconcileForToken!=='function'||typeof tenantBotRegistry.statusForToken!=='function'||typeof tenantBotRegistry.processWebhook!=='function'))throw Error('invalid_tenant_bot_registry');
+  let tenantAiWorker=null,tenantAiScheduler=null;
+  if(tenantStore&&tenantBotRegistry&&typeof tenantStore.transactForWorker==='function'&&typeof tenantStore.pendingOrganizations==='function'&&typeof tenantBotRegistry.credentialsForWorker==='function'){
+    tenantAiWorker=createTenantAiWorker({store:tenantStore,botRegistry:tenantBotRegistry,key:integrationSecretsKey,fetch:options.fetch,aiTimeoutMs:config.aiTimeoutMs,onError:()=>console.error('Tenant AI worker failed.')});
+    tenantAiScheduler=createTenantAiScheduler({store:tenantStore,worker:tenantAiWorker,onError:()=>console.error('Tenant AI scheduler failed.')});
+  }
   const externalSchedule=createExternalScheduleClient(options.externalScheduleDependencies||{});
   // Local experimental injection remains separate from the new tenant adapter.
   const testOrganizations=options.testOrganizations||null,testBots=options.testBots||null;
@@ -125,6 +134,15 @@ function createServer(options={}) {
     return !!activeIntegrationSettings.channels?.[channel]?.enabled&&channelCredentialsConfigured(channel);
   }
   function channelAvailable(channel,testReady=false){return testOrganizations?channel==='telegram'&&testReady:channelConfigured(channel);}
+  function channelConfiguredFor(channel,tenantContext){
+    if(!tenantStore)return channelConfigured(channel);
+    return channel==='telegram'&&tenantContext?.botStatus==='active'&&['active','retiring'].includes(tenantContext?.routeStatus)&&/^org_[a-f0-9]{32}$/.test(tenantContext?.organizationId||'');
+  }
+  function tenantProviderConfigured(state,tenantContext){
+    if(!tenantStore)return true;
+    if(!integrationSecretsKey||!tenantContext?.organizationId||!state?.tenantAiProviderCipher)return false;
+    try{return !!tenantAiProvider.open(integrationSecretsKey,tenantContext.organizationId,state.tenantAiProviderCipher).apiKey;}catch(_){return false;}
+  }
   const LEASE_MS=180000,LEASE_HEARTBEAT_MS=45000,MAX_AI_GENERATION_ATTEMPTS=3,AI_RETRY_BASE_MS=1000,AI_RETRY_MAX_MS=60_000;
   const aiRetryDelay=attempt=>Math.min(AI_RETRY_MAX_MS,AI_RETRY_BASE_MS*2**Math.max(0,Math.min(10,attempt-1)));
   const clearJobLease=job=>{delete job.owner;delete job.leaseUntil;};
@@ -162,7 +180,7 @@ function createServer(options={}) {
     if(['invalid_bot','invalid_bot_token'].includes(e.message)){fail(res,400,'Проверьте токен бота.');return true;}
     if(['bot_verification_failed','webhook_inspection_failed'].includes(e.message)){fail(res,502,'Telegram не подтвердил настройки бота.');return true;}
     if(e.message==='webhook_result_unknown'){json(res,502,{error:'Результат операции с Telegram неизвестен. Проверьте статус и выполните сверку.',code:'webhook_result_unknown',unknownOutcome:true});return true;}
-    if(['bot_already_connected','bot_not_connected','bot_identity_mismatch','webhook_already_configured','webhook_ownership_mismatch','webhook_result_unresolved','webhook_operation_in_progress'].includes(e.message)){fail(res,409,'Операция конфликтует с текущей настройкой бота. Проверьте статус или выполните сверку.');return true;}
+    if(['bot_already_connected','bot_not_connected','bot_identity_mismatch','bot_send_pending','webhook_already_configured','webhook_ownership_mismatch','webhook_result_unresolved','webhook_operation_in_progress'].includes(e.message)){fail(res,409,'Операция конфликтует с текущей настройкой бота. Проверьте статус или выполните сверку.');return true;}
     if(['webhook_base_url_required','invalid_webhook_base_url','bot_encryption_key_required','bot_encryption_key_mismatch','unsupported_bot_schema','invalid_bot_configuration','tenant_bot_registry_unavailable','tenant_roundtrip_mismatch'].includes(e.message)){fail(res,503,'Tenant Telegram Bot API не настроен или временно недоступен.');return true;}
     return false;
   }
@@ -181,14 +199,14 @@ function createServer(options={}) {
     if(target){c.assigneeUserId=target;identity.audit(state,{id:'system',name:'Система'},'ai_auto_assigned','conversation',c.id);}
   }
   function queuedJob(fields){const createdAt=new Date().toISOString();return {...fields,createdAt,updatedAt:createdAt};}
-  function transfer(state,c,reason,summary,suppressNotice=false,preferred=''){
+  function transfer(state,c,reason,summary,suppressNotice=false,preferred='',tenantContext=null){
     initial(c);if(c.mode==='assigned')return;
     const wasAi=c.mode==='ai',initialContext=c.intake?.initialText||'';
     const info=initialContext?'Начальный запрос: '+initialContext+' | '+shortContext(c):shortContext(c);
     delete c.intake;c.mode='waiting';c.modeVersion=(c.modeVersion||0)+1;delete c.waitingPaused;
     c.handoff={reason:String(reason||'Нужна проверка сотрудника').slice(0,300),summary:String(summary||info).slice(0,1200),initialContext,at:new Date().toISOString()};autoAssign(state,c,preferred);
     const urgentNotice=emergency(c.messages.at(-1)?.text);
-    if(wasAi&&channelConfigured(c.channel||'telegram')&&autoEnabled&&(!ai.configError||urgentNotice)&&!suppressNotice)state.jobs.push(queuedJob({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:urgentNotice}));
+    if(wasAi&&channelConfiguredFor(c.channel||'telegram',tenantContext)&&autoEnabled&&(tenantStore||!ai.configError||urgentNotice)&&!suppressNotice){const job=queuedJob({id:'notice_'+crypto.randomUUID().replaceAll('-',''),chatId:c.id,kind:'notice',stage:'queued',urgent:urgentNotice});if(tenantStore)job.tenantId=tenantContext.organizationId;state.jobs.push(job);}
   }
   function waitingIssue(c,issue){if(c.mode==='waiting'&&c.handoff&&!c.handoff.reason.includes(issue))c.handoff.reason=(issue+' · '+c.handoff.reason).slice(0,300);}
   function pauseWaiting(c,issue){if(c.mode==='waiting'){c.waitingPaused=true;waitingIssue(c,issue);}}
@@ -293,10 +311,13 @@ function createServer(options={}) {
       c.messages.push({id:providerMessageId(result,key),direction:'out',author:task.notice?'system':'ai',text:task.text,at:timestamp,channel:task.channel||'telegram'});job.stage='done';job.completedAt=timestamp;clearJobLease(job);
     });
   }
-  function processInboundMessage(state,message){
+  function processInboundMessage(state,message,tenantContext=null){
     state.updates||=[];
     const eventId=message?.eventId,channel=message?.channel,eventKey=channel==='telegram'&&Number.isSafeInteger(eventId)?eventId:String(eventId??'');
     if(eventId===undefined||!['telegram','vk','whatsapp','gmail','mailru'].includes(channel)||!String(eventKey)||String(eventKey).length>300||/[\u0000-\u001f\u007f]/.test(String(eventKey)))return error(400,'Некорректное входящее сообщение');
+    if(tenantStore&&(!tenantContext||!/^org_[a-f0-9]{32}$/.test(tenantContext.organizationId||'')))return error(503,'Контекст клиники для AI job недоступен.');
+    const tenantId=tenantStore?tenantContext.organizationId:'';
+    const canUseChannel=channelConfiguredFor(channel,tenantContext),tenantAIReady=tenantProviderConfigured(state,tenantContext);
     if(state.updates.includes(eventKey))return response(200,{ok:true});
     const emailReferences=[...new Set((Array.isArray(message.emailReferences)?message.emailReferences:[]).map(cleanMessageId).filter(Boolean))].slice(-20),replyToMessageId=cleanMessageId(message.replyToMessageId),mailruAddress=channel==='mailru'?normalizeAddress(message.address):'';
     let id=message.conversationId;
@@ -324,7 +345,7 @@ function createServer(options={}) {
     if(message.senderName)incoming.senderName=String(message.senderName).replace(/[\r\n\u0000-\u001f\u007f]/g,' ').slice(0,100);
     c.messages.push(incoming);
     if(channel==='mailru'){const messageThreadKey=cleanMessageId(message.providerMessageId);if(messageThreadKey){state.emailMessageThreads||={};state.emailMessageThreads[messageThreadKey]=id;const keys=Object.keys(state.emailMessageThreads);for(const key of keys.slice(0,Math.max(0,keys.length-5000)))delete state.emailMessageThreads[key];}}
-    if(autoEnabled&&channelConfigured(channel)&&c.mode!=='assigned'&&!c.waitingPaused&&hasText&&channel==='telegram'){
+    if(autoEnabled&&canUseChannel&&c.mode!=='assigned'&&!c.waitingPaused&&hasText&&channel==='telegram'){
       const pending=c.awaitingContactReply,extracted=extractPatientInfo(text,pending&&typeof pending==='object'?pending:false);applyPatientInfo(c,extracted,incoming);
       if(pending&&typeof pending==='object'){if(extracted.name)pending.name=false;if(extracted.phone)pending.phone=false;pending.left=(pending.left||1)-1;if(pending.left<=0||(!pending.name&&!pending.phone))delete c.awaitingContactReply;}else delete c.awaitingContactReply;
     }
@@ -334,22 +355,22 @@ function createServer(options={}) {
     const reason=hasText?(emergency(text)?'Срочное сообщение — возможна угроза жизни':trigger(text)||(bookingQuestion(text)?'Изменение существующей записи — нужен сотрудник':custom?'Дополнительное условие клиники':null)):'Вложение не обрабатывается — проверьте канал';
     if(c.mode==='waiting'&&c.handoff)c.handoff.summary=((c.handoff.initialContext?'Начальный запрос: '+c.handoff.initialContext+' | ':'')+shortContext(c)).slice(0,1200);
     if(c.mode==='waiting'&&reason){waitingIssue(c,reason);if(custom)autoAssign(state,c,custom.assigneeUserId);}
-    if(c.mode==='waiting'&&autoEnabled&&channelConfigured(channel)&&!c.waitingPaused){
+    if(c.mode==='waiting'&&autoEnabled&&canUseChannel&&!c.waitingPaused){
       state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind==='waiting_reply'&&!j.urgent).forEach(j=>j.stage='done');
-      state.jobs.push(queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'waiting_reply',reply:!hasText?'Вложение передано сотруднику. Содержимое не обработано; откройте сообщение во внешнем канале.':emergency(text)?safetyReply(text,reason):'',urgent:emergency(text),settingsVersion:settings.version,stage:'queued'}));
+      const job=queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'waiting_reply',reply:!hasText?(tenantStore?'Вложение передано сотруднику. Содержимое не обработано; откройте Telegram для просмотра.':'Вложение передано сотруднику. Содержимое не обработано; откройте сообщение во внешнем канале.'):emergency(text)?safetyReply(text,reason):tenantStore&&!tenantAIReady?(safetyReply(text,reason)||WAITING_FALLBACK):'',urgent:emergency(text),settingsVersion:settings.version,stage:'queued'});if(tenantStore)job.tenantId=tenantId;state.jobs.push(job);
     }
     if(c.mode==='ai'){
-      if(newLeadFollowUp)transfer(state,c,reason||'Новое обращение о записи или стоимости — требуется проверка сотрудника',undefined,true,custom?.assigneeUserId);
-      else if(reason)transfer(state,c,reason,undefined,false,custom?.assigneeUserId);else if(!channelConfigured(channel))transfer(state,c,'Канал не включён или не готов для автоответа: нужен сотрудник');else{
+      if(newLeadFollowUp)transfer(state,c,reason||'Новое обращение о записи или стоимости — требуется проверка сотрудника',undefined,true,custom?.assigneeUserId,tenantContext);
+      else if(reason)transfer(state,c,reason,undefined,false,custom?.assigneeUserId,tenantContext);else if(!canUseChannel)transfer(state,c,'Канал не включён или не готов для автоответа: нужен сотрудник',undefined,false,'',tenantContext);else if(tenantStore&&!tenantAIReady)transfer(state,c,'Провайдер ИИ не настроен для этой клиники — нужен сотрудник',undefined,false,'',tenantContext);else{
         const intake=routeIntake(c,text,settings.config.wording);
-        if(intake){state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind!=='notice').forEach(j=>j.stage='done');if(intake.handoff)transfer(state,c,intake.handoff);else state.jobs.push(queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'intake',reply:intake.reply,settingsVersion:settings.version,stage:'queued'}));}
-        else state.jobs.push(queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,settingsVersion:settings.version,stage:'queued'}));
+        if(intake){state.jobs.filter(j=>j.chatId===c.id&&j.stage==='queued'&&j.kind!=='notice').forEach(j=>j.stage='done');if(intake.handoff)transfer(state,c,intake.handoff,undefined,false,'',tenantContext);else{const job=queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,kind:'intake',reply:intake.reply,settingsVersion:settings.version,stage:'queued'});if(tenantStore)job.tenantId=tenantId;state.jobs.push(job);}}
+        else{const job=queuedJob({id:'job_'+crypto.randomUUID().replaceAll('-',''),updateId:eventKey,chatId:id,settingsVersion:settings.version,stage:'queued'});if(tenantStore)job.tenantId=tenantId;state.jobs.push(job);}
       }
     }
     if(hasText&&bookingQuestion(text))ensureBookingChangeTask(state,c);
     state.updates.push(eventKey);state.updates=state.updates.slice(-3000);return response(200,{ok:true});
   }
-  function processTelegramUpdate(state,u){
+  function processTelegramUpdate(state,u,tenantContext=null){
     if(!Number.isSafeInteger(u.update_id))return error(400,'Некорректный update_id');
     const m=u.message;
     if(!m||!m.chat||m.chat.type!=='private'||(!['number','string'].includes(typeof m.chat.id))) {
@@ -358,7 +379,7 @@ function createServer(options={}) {
     const id=String(m.chat.id);if(!/^-?\d{1,20}$/.test(id))return error(400,'Некорректный чат');
     const name=[m.from?.first_name,m.from?.last_name].filter(x=>typeof x==='string').join(' ').slice(0,100)||('Telegram · '+id);
     const text=typeof m.text==='string'?m.text.slice(0,4096):'[Вложение: откройте Telegram для просмотра]';
-    return processInboundMessage(state,{channel:'telegram',eventId:u.update_id,conversationId:id,address:id,providerConversationId:id,providerMessageId:String(m.message_id||u.update_id),name,senderName:name,text,at:new Date().toISOString()});
+    return processInboundMessage(state,{channel:'telegram',eventId:u.update_id,conversationId:id,address:id,providerConversationId:id,providerMessageId:String(m.message_id||u.update_id),name,senderName:name,text,at:new Date().toISOString()},tenantContext);
   }
   async function recordChannelHealth(channel,{failed=false,issue=''}={}){
     if(closed||tenantStore||testOrganizations)return;
@@ -492,7 +513,7 @@ function createServer(options={}) {
         if(req.method!=='POST')return fail(res,405,'Метод не поддерживается');
         if(!tenantBotRegistry)return fail(res,503,'Подключение tenant Telegram Bot API не настроено.');
         const update=await body(req,1024*1024);if(!update||typeof update!=='object'||Array.isArray(update))return fail(res,400,'Некорректное обновление Telegram.');
-        try{const result=await tenantBotRegistry.processWebhook(tenantWebhookPath[1],req.headers['x-telegram-bot-api-secret-token'],update,(state,value)=>processTelegramUpdate(state,value));return json(res,result.status,result.data);}
+        try{const result=await tenantBotRegistry.processWebhook(tenantWebhookPath[1],req.headers['x-telegram-bot-api-secret-token'],update,(state,value,tenantContext)=>processTelegramUpdate(state,value,tenantContext));if(result.status===200)tenantAiScheduler?.tick().catch(()=>{});return json(res,result.status,result.data);}
         catch(e){if(e.message==='invalid_webhook')return fail(res,403,'Недопустимый webhook.');if(e.message==='invalid_update')return fail(res,400,'Некорректное обновление Telegram.');if(['unsupported_bot_schema','bot_encryption_key_mismatch','bot_credentials_unavailable','tenant_roundtrip_mismatch'].includes(e.message))return fail(res,503,'Webhook временно недоступен.');throw e;}
       }
       if(tenantStore&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||pathname.startsWith('/api/telegram/webhook/')||['/api/vk/callback','/api/whatsapp/webhook'].includes(pathname)))return fail(res,503,'Webhook пока недоступен в многоклиническом режиме.');
@@ -564,10 +585,10 @@ function createServer(options={}) {
       }
       const token=(req.headers.authorization||'').replace(/^Bearer /,'');let actor;
       const scoped=tenantStore||testOrganizations;
-      const authorized=(s,u,fn)=>{if(restrictedRolesEnabled&&(!restrictedRoles.allowed(u.role,req.method,pathname)||(pathname==='/api/manage/staff-credentials'&&!hashOnlyPasswords)))throw deny(403,'Недостаточно прав.');actor=u;return fn(s,u);};
+      const authorized=(s,u,fn,scope=null)=>{if(restrictedRolesEnabled&&(!restrictedRoles.allowed(u.role,req.method,pathname)||(pathname==='/api/manage/staff-credentials'&&!hashOnlyPasswords)))throw deny(403,'Недостаточно прав.');actor=u;return fn(s,u,scope);};
       const tx=fn=>scoped
-        ?scoped.transactByToken(token,(s,u)=>authorized(s,u,fn)).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
-        :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');return authorized(s,u,fn);});
+        ?scoped.transactByToken(token,(s,u,scope)=>authorized(s,u,fn,scope)).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
+        :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');return authorized(s,u,fn,null);});
       await tx(()=>null);
       const tenantBotPath=pathname.match(/^\/api\/manage\/telegram\/bot(?:\/(rotate|reconcile))?$/);
       if(tenantStore&&tenantBotPath){
@@ -595,9 +616,83 @@ function createServer(options={}) {
         }
         return fail(res,405,'Метод не поддерживается');
       }
-      // These adapters are process-global, not organization-scoped. Fail closed
-      // until tenant-specific integration settings and schedule ownership exist.
-      if(scoped&&pathname==='/api/manage/integrations')return fail(res,503,'Настройка интеграций пока недоступна в многоклиническом режиме.');
+      if(tenantStore&&pathname==='/api/manage/integrations'){
+        if(req.method==='GET'){
+          const result=await tx((state,user,scope)=>{
+            if(user.role!=='manager')return error(403,'Только управляющий может настраивать интеграции.');
+            if(!scope?.organizationId)return error(503,'Не удалось определить клинику для настроек ИИ.');
+            let current=null;try{if(state.tenantAiProviderCipher){if(!integrationSecretsKey)throw Error('tenant_ai_encryption_key_unavailable');current=tenantAiProvider.open(integrationSecretsKey,scope.organizationId,state.tenantAiProviderCipher);}}
+            catch(_){return error(503,'Настройки ИИ не удалось расшифровать. Проверьте INTEGRATION_SECRETS_KEY.');}
+            const view=integrationSettings.blank();view.version=current?.version||0;view.updatedAt=current?.updatedAt||'';view.updatedBy=current?.updatedBy||'';
+            if(current){view.ai.provider=current.provider;if(current.provider==='gemini'){view.ai.geminiApiKey=current.apiKey;view.ai.geminiModel=current.model;}else if(current.provider==='gigachat'){view.ai.gigachatAuthKey=current.apiKey;view.ai.gigachatModel=current.model;view.ai.gigachatScope=current.scope;}else{view.ai.openaiApiKey=current.apiKey;view.ai.openaiModel=current.model;view.ai.openaiBaseUrl=current.baseUrl;}}
+            return response(200,{current:integrationSettings.publicSettings(view,{encryptionReady:!!integrationSecretsKey,source:'tenant'})});
+          });return json(res,result.status,result.data);
+        }
+        if(req.method==='PUT'){
+          if(!integrationSecretsKey)return fail(res,503,'Для защищённых настроек ИИ задайте INTEGRATION_SECRETS_KEY из 64 шестнадцатеричных символов и перезапустите сервис.');
+          const d=await body(req);if(!Number.isSafeInteger(d.expectedVersion)||!d.settings||typeof d.settings!=='object'||Array.isArray(d.settings))return fail(res,400,'Проверьте настройки и версию.');
+          const result=await tx((state,user,scope)=>{
+            if(user.role!=='manager')return error(403,'Только управляющий может настраивать интеграции.');
+            if(!scope?.organizationId)return error(503,'Не удалось определить клинику для настроек ИИ.');
+            const inputSettings=d.settings,ai=inputSettings.ai,channels=inputSettings.channels;
+            if(!ai||typeof ai!=='object'||Array.isArray(ai)||!channels||typeof channels!=='object'||Array.isArray(channels)||inputSettings.clearSecrets!==undefined&&(!Array.isArray(inputSettings.clearSecrets)||inputSettings.clearSecrets.length)||ai.autoReplyEnabled===false)return error(400,'В многоклиническом режиме доступны только настройки провайдера ИИ.');
+            for(const channel of integrationSettings.CHANNELS){const submitted=channels[channel];if(!submitted||typeof submitted!=='object'||Array.isArray(submitted)||submitted.enabled!==false||Object.entries(submitted).some(([field,value])=>field!=='enabled'&&field!=='hasSecrets'&&value!==''&&value!==undefined))return error(400,'Каналы настраиваются отдельно; в этом разделе разрешён только провайдер ИИ.');}
+            let current=null;try{if(state.tenantAiProviderCipher)current=tenantAiProvider.open(integrationSecretsKey,scope.organizationId,state.tenantAiProviderCipher);}
+            catch(_){return error(503,'Настройки ИИ не удалось расшифровать. Проверьте INTEGRATION_SECRETS_KEY.');}
+            if((current?.version||0)!==d.expectedVersion)return error(409,'Настройки изменились. Откройте раздел заново.');
+            const fields={gemini:['geminiApiKey','geminiModel'],gigachat:['gigachatAuthKey','gigachatModel'],openai:['openaiApiKey','openaiModel']},selected=fields[ai.provider];
+            if(!selected)return error(400,'Выберите поддерживаемого провайдера ИИ.');
+            const providerInput={provider:ai.provider,apiKey:ai[selected[0]],model:ai[selected[1]]};
+            if(ai.provider==='gigachat')providerInput.scope=ai.gigachatScope;
+            if(ai.provider==='openai')providerInput.baseUrl=ai.openaiBaseUrl;
+            let next;try{next=tenantAiProvider.merge(current,providerInput,user.name);}
+            catch(e){return error(400,e.message==='tenant_ai_api_key_required'?'Введите API key для выбранного провайдера.':'Проверьте ключ, модель и настройки провайдера ИИ.');}
+            state.tenantAiProviderCipher=tenantAiProvider.seal(integrationSecretsKey,scope.organizationId,next);
+            identity.audit(state,user,'tenant_ai_provider_settings_updated','integrations',next.provider);
+            const view=integrationSettings.blank();view.version=next.version;view.updatedAt=next.updatedAt;view.updatedBy=next.updatedBy;
+            if(next.provider==='gemini'){view.ai.provider=next.provider;view.ai.geminiApiKey=next.apiKey;view.ai.geminiModel=next.model;}else if(next.provider==='gigachat'){view.ai.provider=next.provider;view.ai.gigachatAuthKey=next.apiKey;view.ai.gigachatModel=next.model;view.ai.gigachatScope=next.scope;}else{view.ai.provider=next.provider;view.ai.openaiApiKey=next.apiKey;view.ai.openaiModel=next.model;view.ai.openaiBaseUrl=next.baseUrl;}
+            return response(200,{current:integrationSettings.publicSettings(view,{encryptionReady:true,source:'tenant'})});
+          });return json(res,result.status,result.data);
+        }
+        return fail(res,405,'Метод не поддерживается');
+      }
+      // Local synthetic adapters are not production tenant integrations.
+      if(testOrganizations&&pathname==='/api/manage/integrations')return fail(res,503,'Настройка интеграций недоступна в локальном эксперименте.');
+      if(tenantStore&&pathname==='/api/manage/ai-jobs'&&req.method==='GET'){
+        const result=await tx((state,user,scope)=>{
+          if(user.role!=='manager')return error(403,'Только управляющий может проверять отправки ИИ.');
+          if(!scope?.organizationId)return error(503,'Не удалось определить клинику.');
+          const items=(Array.isArray(state.jobs)?state.jobs:[]).filter(job=>job?.tenantId===scope.organizationId&&['unknown','failed','dead_letter'].includes(job.stage)).map(job=>{
+            const send=state.sends?.[job.sendKey];return {id:job.id,chatId:job.chatId,kind:job.kind||'reply',status:job.stage,reason:job.failureReason||job.handoff?.reason||'',failureCode:job.failureCode||'',attempts:job.generationAttempts||0,sendStatus:send?.status||'',createdAt:job.createdAt||'',updatedAt:job.updatedAt||job.unknownAt||job.deadLetterAt||'',canReconcile:job.stage==='unknown'&&send?.status==='unknown',canRetry:job.stage==='unknown'&&send?.status==='unknown'&&!!tenantAiScheduler};
+          }).slice(-100).reverse();return response(200,{items});
+        });return json(res,result.status,result.data);
+      }
+      const tenantAiReview=tenantStore&&pathname.match(new RegExp('^/api/manage/ai-jobs/([A-Za-z0-9_-]{1,100})/reconcile$'));
+      if(tenantAiReview&&req.method==='POST'){
+        const d=await body(req,1024);if(!d||typeof d!=='object'||Array.isArray(d)||!['sent','not_sent'].includes(d.outcome)||d.outcome==='sent'&&d.confirmSent!==true||d.outcome==='not_sent'&&d.confirmNotSent!==true||Object.keys(d).some(k=>!['outcome','confirmSent','confirmNotSent'].includes(k)))return fail(res,400,'Подтвердите результат проверки в Telegram.');
+        const result=await tx((state,user,scope)=>{
+          if(user.role!=='manager')return error(403,'Только управляющий может сверять отправки.');
+          if(!scope?.organizationId)return error(503,'Не удалось определить клинику.');
+          if(d.outcome==='not_sent'&&!tenantAiScheduler)return error(503,'Очередь повторной отправки не запущена. Проверьте конфигурацию worker.');
+          const job=state.jobs?.find(row=>row?.id===tenantAiReview[1]&&row.tenantId===scope.organizationId),send=job&&state.sends?.[job.sendKey],c=job&&state.conversations?.[job.chatId];
+          if(!job||job.stage!=='unknown'||!send||send.status!=='unknown')return error(409,'Неизвестная отправка уже изменилась. Обновите список.');
+          if(!c||typeof send.text!=='string'||!send.text)return error(409,'Данные для сверки неполны. Оставьте диалог на ручной проверке.');
+          const at=new Date().toISOString();
+          if(d.outcome==='sent'){
+            send.reviewedAt=at;send.reviewedBy=user.id;send.reviewOutcome=d.outcome;job.reviewedAt=at;job.reviewedBy=user.id;job.reviewOutcome=d.outcome;
+            send.status='sent';send.sentAt=at;job.stage='sent';job.sentAt=at;
+            const internalId='reconciled_'+crypto.createHash('sha256').update(scope.organizationId+':'+job.id).digest('hex').slice(0,24);
+            if(!c.messages.some(message=>message.id===internalId))c.messages.push({id:internalId,direction:'out',author:job.kind==='notice'?'system':'ai',text:send.text,at,channel:'telegram',deliveryReconciled:true});
+          }else{
+            const latest=c.messages.filter(message=>message.direction==='in').at(-1)?.id??null;
+            if(c.mode!=='waiting'||!c.waitingPaused||latest!==(job.lastInputId??null))return error(409,'После неизвестной отправки диалог изменился. Повтор не поставлен; проверьте его вручную.');
+            send.reviewedAt=at;send.reviewedBy=user.id;send.reviewOutcome=d.outcome;job.reviewedAt=at;job.reviewedBy=user.id;job.reviewOutcome=d.outcome;
+            send.status='failed';send.failedAt=at;send.manualConfirmedNotSent=true;job.stage='queued';job.retryMode='send';job.retryFromSendKey=job.sendKey;job.nextAttemptAt=Date.now();job.updatedAt=at;delete job.owner;delete job.leaseUntil;
+          }
+          identity.audit(state,user,'tenant_ai_send_reconciled','conversation',job.chatId);return response(200,{ok:true,status:job.stage});
+        });if(result.status===200&&d.outcome==='not_sent')tenantAiScheduler?.tick().catch(()=>{});return json(res,result.status,result.data);
+      }
+      if(testOrganizations&&pathname==='/api/manage/ai-jobs')return fail(res,503,'Очередь ИИ недоступна в локальном эксперименте.');
       if(scoped&&(pathname==='/api/external-schedule'||pathname.startsWith('/api/external-schedule/')||pathname==='/api/manage/external-schedule'||pathname.startsWith('/api/manage/external-schedule/')))return fail(res,503,'Общее демо-расписание недоступно в многоклиническом режиме.');
       if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>publicSession(identity.publicUser(u))));
       if(req.method==='GET'&&pathname==='/api/manage/integrations'){
@@ -625,7 +720,8 @@ function createServer(options={}) {
         return json(res,200,{current:integrationSettings.publicSettings(activeIntegrationSettings,{encryptionReady:true,source:integrationSource})});
       }
       if(req.method==='GET'&&pathname==='/api/channels'){
-        const result=await tx(state=>({aiAutoReplyEnabled:tenantStore?false:autoEnabled,items:[['telegram','Telegram'],['vk','VK'],['gmail','Gmail'],['mailru','Mail.ru'],['whatsapp','WhatsApp']].map(([id,label])=>({id,label,configured:channelCredentialsConfigured(id),enabled:channelConfigured(id),...(id==='telegram'?{transport:telegramUser.configured?'user-account':'none'}:{}),health:state.channelHealth?.[id]?.state||'unknown',lastCheckedAt:state.channelHealth?.[id]?.checkedAt||null}))}));return json(res,200,result);
+        let tenantBotReady=false;if(tenantStore&&tenantBotRegistry&&typeof tenantBotRegistry.channelReadyForToken==='function'){try{tenantBotReady=await tenantBotRegistry.channelReadyForToken(token);}catch(_){}}
+        const result=await tx(state=>({aiAutoReplyEnabled:autoEnabled,items:[['telegram','Telegram'],['vk','VK'],['gmail','Gmail'],['mailru','Mail.ru'],['whatsapp','WhatsApp']].map(([id,label])=>({id,label,configured:tenantStore?id==='telegram'&&tenantBotReady:channelCredentialsConfigured(id),enabled:tenantStore?id==='telegram'&&tenantBotReady:channelConfigured(id),...(id==='telegram'?{transport:tenantStore?tenantBotReady?'bot-api':'none':telegramUser.configured?'user-account':'none'}:{}),health:state.channelHealth?.[id]?.state||'unknown',lastCheckedAt:state.channelHealth?.[id]?.checkedAt||null}))}));return json(res,200,result);
       }
       if(req.method==='POST'&&pathname==='/api/auth/logout'){await tx((s,u)=>{delete s.staffSessions[identity.hash(token)];identity.audit(s,u,'logout','auth','');});return json(res,200,{ok:true});}
       // Local test registry only; it verifies synthetic bot identities and does
@@ -840,21 +936,24 @@ function createServer(options={}) {
         const r=await tx((s,u)=>{if(u.role!=='manager')return error(403,'Только управляющий.');const item=s.sends[reviewSend[1]];if(!item||!['experimental_manual','experimental_auto'].includes(item.kind)||item.status!=='unknown')return error(404,'Неизвестная отправка не найдена.');if(!item.reviewedAt){item.reviewedAt=new Date().toISOString();item.reviewedBy=u.id;identity.audit(s,u,'experimental_send_reviewed','conversation',item.chatId||'');}return response(200,{ok:true});});return json(res,r.status,r.data);
       }
       if(req.method==='GET'&&pathname==='/api/telegram/conversations'){
-        const result=await tx(state=>Object.values(state.conversations).map(c=>({id:c.id,channel:c.channel||'telegram',channelReference:conversationRef.reference(c),channelConfigured:channelConfigured(c.channel||'telegram'),name:c.name,mode:initial(c).mode,reason:c.handoff?.reason||'',latest:c.messages.at(-1)?.at||null,preview:c.messages.at(-1)?.text||''})).sort((a,b)=>String(b.latest).localeCompare(String(a.latest))));return json(res,200,{items:result});
+        let tenantBotReady=false;if(tenantStore&&tenantBotRegistry){try{tenantBotReady=await tenantBotRegistry.channelReadyForToken(token);}catch(_){}}
+        const result=await tx((state,_user,scope)=>Object.values(state.conversations).map(c=>({id:c.id,channel:c.channel||'telegram',channelReference:conversationRef.reference(c),channelConfigured:tenantStore?(c.channel||'telegram')==='telegram'&&tenantBotReady:channelConfigured(c.channel||'telegram'),aiConfigured:tenantStore?tenantProviderConfigured(state,scope):!ai.configError,name:c.name,mode:initial(c).mode,reason:c.handoff?.reason||'',latest:c.messages.at(-1)?.at||null,preview:c.messages.at(-1)?.text||''})).sort((a,b)=>String(b.latest).localeCompare(String(a.latest))));return json(res,200,{items:result});
       }
       const match=pathname.match(/^\/api\/telegram\/conversations\/(-?\d{1,20}|(?:vk|wa)_-?\d{1,20}|(?:gmail|mailru)_[a-f0-9]{32})(?:\/(patient|send|take|resume|assign))?$/);if(!match)return fail(res,404,'Не найдено');
       const id=match[1],action=match[2];
-      if(tenantStore&&req.method==='POST'&&['send','resume'].includes(action))return fail(res,503,'Отправка и автоответ пока недоступны в многоклиническом режиме.');
-      let testChatBotReady=false;
+      if(tenantStore&&req.method==='POST'&&action==='send')return fail(res,503,'Ручная отправка сообщения пока недоступна в многоклиническом режиме.');
+      let testChatBotReady=false,tenantChatBotReady=false;
+      if(tenantStore&&tenantBotRegistry&&((req.method==='GET'&&!action)||(req.method==='POST'&&action==='resume'))){try{tenantChatBotReady=await tenantBotRegistry.channelReadyForToken(token);}catch(e){if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');}}
       if(testSimulatedAuto&&((req.method==='GET'&&!action)||(req.method==='POST'&&action==='resume'))){
         try{const orgId=await testOrganizations.organizationForToken(token);testChatBotReady=!!await testBots.credentials(orgId);}
         catch(e){if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;}
       }
-      if(req.method==='GET'&&!action){const result=await tx((state,u)=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');const channel=c.channel||'telegram',channelReference=conversationRef.reference(c),channelReady=channelAvailable(channel,testChatBotReady),aiConfigured=testSimulatedAuto||!ai.configError,waitingAiActive=!!(autoEnabled&&channelReady&&aiConfigured&&c.mode==='waiting'&&!c.waitingPaused);if(restrictedRolesEnabled&&u.role==='operator')return response(200,restrictedRoles.operatorConversation(c,u,autoEnabled,waitingAiActive,channelReady,aiConfigured));return response(200,{id:c.id,channel,channelReference,channelConfigured:channelReady,aiConfigured,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive,...telegramPatient.view(c,u),patientReference:channelReference,patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,channelReference)});});return json(res,result.status,result.data);}
+      if(req.method==='GET'&&!action){const result=await tx((state,u,scope)=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');const channel=c.channel||'telegram',channelReference=conversationRef.reference(c),channelReady=tenantStore?channel==='telegram'&&tenantChatBotReady:channelAvailable(channel,testChatBotReady),aiConfigured=tenantStore?tenantProviderConfigured(state,scope):testSimulatedAuto||!ai.configError,waitingAiActive=!!(autoEnabled&&channelReady&&aiConfigured&&c.mode==='waiting'&&!c.waitingPaused);if(restrictedRolesEnabled&&u.role==='operator')return response(200,restrictedRoles.operatorConversation(c,u,autoEnabled,waitingAiActive,channelReady,aiConfigured));return response(200,{id:c.id,channel,channelReference,channelConfigured:channelReady,aiConfigured,name:c.name,messages:c.messages,mode:initial(c).mode,handoff:c.handoff,autoEnabled,waitingAiActive,...telegramPatient.view(c,u),patientReference:channelReference,patientVersion:Number.isSafeInteger(c.patientVersion)?c.patientVersion:0,patientSources:c.patientSources||{},assigneeUserId:c.assigneeUserId||'',user:identity.publicUser(u),possibleDuplicates:patientSearch.duplicates(state,c.patient?.phone,channelReference)});});return json(res,result.status,result.data);}
       if(req.method==='POST'&&action==='assign'){const d=await body(req);if(typeof d.assigneeUserId!=='string')return fail(res,400,'Выберите сотрудника.');const r=await tx((s,u)=>{const c=s.conversations[id];if(!c)return error(404,'Чат не найден');if(d.assigneeUserId&&(!identity.VALID_ID.test(d.assigneeUserId)||!s.staffUsers[d.assigneeUserId]?.active))return error(400,'Выберите активного сотрудника.');if(restrictedRolesEnabled&&d.assigneeUserId!==c.assigneeUserId&&s.staffUsers[d.assigneeUserId]?.role==='manager')return error(400,'Управляющему нельзя назначить работу с диалогом.');c.assigneeUserId=d.assigneeUserId;identity.audit(s,u,'conversation_assigned','conversation',id);return response(200,{ok:true});});return json(res,r.status,r.data);}
       if(req.method==='POST'&&['take','resume'].includes(action)){
-        const result=await tx(state=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
-          if(action==='resume'&&(!channelAvailable(c.channel||'telegram',testChatBotReady)||(!testSimulatedAuto&&ai.configError)))return error(503,testSimulatedAuto?'Тестовый бот не подключён.':ai.configError||'Настройте ИИ и включите готовый канал для автоответа.');
+        const result=await tx((state,_user,scope)=>{const c=state.conversations[id];if(!c)return error(404,'Чат не найден');
+          const tenantResumeReady=tenantStore?(c.channel||'telegram')==='telegram'&&!!tenantAiScheduler&&tenantChatBotReady&&tenantProviderConfigured(state,scope):false;
+          if(action==='resume'&&(tenantStore?!tenantResumeReady:!channelAvailable(c.channel||'telegram',testChatBotReady)||(!testSimulatedAuto&&ai.configError)))return error(503,tenantStore?'Автоответ недоступен: проверьте Telegram-бота, настройки ИИ и работу tenant worker.':testSimulatedAuto?'Тестовый бот не подключён.':ai.configError||'Настройте ИИ и включите готовый канал для автоответа.');
           if(state.jobs.some(j=>j.chatId===id&&(j.stage==='sending'||(action==='resume'&&j.stage==='generating'))))return error(409,'Завершается предыдущее действие; обновите чат через несколько секунд.');
           delete c.intake;delete c.awaitingContactReply;delete c.waitingPaused;c.modeVersion=(c.modeVersion||0)+1;state.jobs.filter(j=>j.chatId===id&&j.stage==='queued').forEach(j=>j.stage='done');
           if(action==='resume'){c.mode='ai';c.handoff=null;}else{c.mode='assigned';if(!c.handoff)c.handoff={reason:'Сотрудник взял диалог в работу',summary:shortContext(c),at:new Date().toISOString()};}identity.audit(state,actor,action==='take'?'conversation_taken':'conversation_resumed','conversation',id);return response(200,{ok:true});});return json(res,result.status,result.data);
@@ -917,10 +1016,12 @@ function createServer(options={}) {
   });
   server.ready=integrationInitPromise.then(async()=>{
     if(tenantBotRegistry)await tenantBotRegistry.ready();
+    if(closed)return;
+    if(tenantAiScheduler)tenantAiScheduler.start();
     if(config.staffAccessMode!=='restricted')return;
     if(typeof store.inspect!=='function')throw Error('restricted_staff_mode_read_only_preflight_unavailable');
     const report=await store.inspect(state=>restrictedRoles.readiness(state,aiSettings.current(state).config));
     if(!restrictedRoles.readyToEnable(report))throw Error('restricted_staff_mode_preflight_failed');
-  });Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;workerTimers.forEach(timer=>clearInterval(timer));const legacyAiStopped=aiWorkerPool?aiWorkerPool.stop().catch(()=>{}):Promise.resolve();mailru.close();telegramUser.close().catch(()=>{}).finally(()=>{legacyAiStopped.finally(()=>store.close().catch(()=>{}));});});return server;
+  });Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;workerTimers.forEach(timer=>clearInterval(timer));const tenantAiStopped=tenantAiScheduler?tenantAiScheduler.stop().catch(()=>{}):Promise.resolve(),legacyAiStopped=aiWorkerPool?aiWorkerPool.stop().catch(()=>{}):Promise.resolve();mailru.close();telegramUser.close().catch(()=>{}).finally(()=>{Promise.all([tenantAiStopped,legacyAiStopped]).finally(()=>store.close().catch(()=>{}));});});return server;
 }
 module.exports={createServer};

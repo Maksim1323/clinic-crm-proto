@@ -56,6 +56,8 @@ function openTenantConnection({databaseUrl,expectedDatabase,legacyDatabaseName,s
   createBotRegistry(options){return createTenantBotRegistry({pool,...options});},
   async transact(){throw Error('unscoped_tenant_transaction_forbidden');},
   async transactByToken(token,fn){await ready;return store.transactByToken(token,fn);},
+  async transactForWorker(organizationId,fn,botBinding=null){await ready;return store.transactForWorker(organizationId,fn,botBinding);},
+  async pendingOrganizations(after='',limit=100){await ready;return store.pendingOrganizations(after,limit);},
   async login(login,password,clinicName){await ready;return store.login(login,password,clinicName);},
   async register(data){await ready;return store.register(data);},close};
 }
