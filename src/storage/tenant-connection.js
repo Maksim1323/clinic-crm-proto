@@ -40,6 +40,7 @@ async function checkSchema(pool,expectedDatabase,sharedExistingDatabase){
    if(!constraints.rows.some(r=>r.table_name===table&&r.contype===type&&same(r.columns,fields)&&(type!=='f'||r.referenced_schema===refSchema&&r.referenced_table===refTable&&same(r.referenced_columns,refFields))))throw Error('unsupported_tenant_schema');
   }
   await c.query('COMMIT');
+  return {schemaVersion:1,validatedConstraints:REQUIRED_CONSTRAINTS.length,validatedForeignKeys:2};
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 function openTenantConnection({databaseUrl,expectedDatabase,legacyDatabaseName,sharedExistingDatabase=false,PoolClass=Pool}){
@@ -56,4 +57,4 @@ function openTenantConnection({databaseUrl,expectedDatabase,legacyDatabaseName,s
   async login(login,password,clinicName){await ready;return store.login(login,password,clinicName);},
   async register(data){await ready;return store.register(data);},close};
 }
-module.exports={openTenantConnection};
+module.exports={openTenantConnection,checkTenantSchema:checkSchema};

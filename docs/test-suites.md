@@ -27,7 +27,7 @@ npm run test:integration
 
 ## PostgreSQL prerequisites
 
-Все URL ниже должны указывать на **отдельные локальные одноразовые базы**, не на Render, shared/dev/production или данные пациентов. Тесты миграции, ролей, backup и хранилища выполняют `DROP`/reset таблиц и схем. Runner принимает только `localhost`, `127.0.0.1` или `::1`; не допускает URL query/host overrides; не печатает URL или credentials. Базы должны быть разными, потому что файлы запускаются параллельно.
+Все URL ниже должны указывать на **отдельные локальные одноразовые базы**, не на Render, shared/dev/production или данные пациентов. Тесты миграции, ролей, backup и хранилища выполняют `DROP`/reset таблиц и схем. В частности `tenant-migration-postgres.test.cjs` удаляет `crm_tenant`, `crm_v2` и `clinic_state` в выделенной `crm_tenant_migration_test`. Runner принимает только `localhost`, `127.0.0.1` или `::1`; не допускает URL query/host overrides; не печатает URL или credentials. Базы должны быть разными, потому что файлы запускаются параллельно.
 
 `test:integration` требует эти переменные:
 
@@ -44,6 +44,7 @@ npm run test:integration
 - `TEST_SECURITY_DATABASE_URL`
 - `TEST_SECURITY_RESTORE_DATABASE_URL` — отдельная база с именем, оканчивающимся на `_restore_test`
 - `TEST_STAFF_ASSISTANT_DATABASE_URL`
+- `TEST_TENANT_MIGRATION_DATABASE_URL` — база `crm_tenant_migration_test`
 - `TEST_TELEGRAM_PATIENT_DATABASE_URL`
 - `TEST_VAULT_INVENTORY_DATABASE_URL` — только `postgresql://user@127.0.0.1:55439/crm_vault_inventory_test`
 

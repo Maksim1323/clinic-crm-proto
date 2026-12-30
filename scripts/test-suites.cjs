@@ -20,6 +20,7 @@ const DATABASE_TESTS=Object.freeze({
  'role-readiness-postgres.test.cjs':['TEST_ROLE_READINESS_DATABASE_URL'],
  'security-backup-postgres.test.cjs':['TEST_SECURITY_DATABASE_URL','TEST_SECURITY_RESTORE_DATABASE_URL'],
  'staff-assistant-postgres.test.cjs':['TEST_STAFF_ASSISTANT_DATABASE_URL'],
+ 'tenant-migration-postgres.test.cjs':['TEST_TENANT_MIGRATION_DATABASE_URL'],
  'telegram-patient-postgres.test.cjs':['TEST_TELEGRAM_PATIENT_DATABASE_URL'],
  'vault-inventory-postgres.test.cjs':['TEST_VAULT_INVENTORY_DATABASE_URL']
 });
@@ -43,6 +44,7 @@ const EXACT_DATABASES=Object.freeze({
  TEST_ORGANIZATION_DATABASE_URL:'crm_org_test',
  TEST_RESTRICTED_POSTGRES_URL:'crm_roles_sandbox',
  TEST_ROLE_READINESS_DATABASE_URL:'crm_role_readiness_test',
+ TEST_TENANT_MIGRATION_DATABASE_URL:'crm_tenant_migration_test',
  TEST_VAULT_INVENTORY_DATABASE_URL:'crm_vault_inventory_test'
 });
 

@@ -12,18 +12,18 @@ const LOGIN=/^[a-zA-Z0-9_.-]{3,40}$/;
 const HASH=/^[a-f0-9]{64}$/;
 const USER=/^u_[a-f0-9]{32}$/;
 function validState(s){
- if(!s||typeof s!=='object'||Array.isArray(s)||!Array.isArray(s.updates)||!s.conversations||typeof s.conversations!=='object'||Array.isArray(s.conversations)||!s.sends||typeof s.sends!=='object'||Array.isArray(s.sends)||!Array.isArray(s.jobs))throw Error('invalid_tenant_state');
- for(const key of ['staffUsers','staffSessions'])if(!s[key]||typeof s[key]!=='object'||Array.isArray(s[key]))throw Error('invalid_tenant_state');
+ if(!s||typeof s!=='object'||Array.isArray(s)||!Array.isArray(s.updates)||!s.conversations||typeof s.conversations!=='object'||Array.isArray(s.conversations)||!s.sends||typeof s.sends!=='object'||Array.isArray(s.sends)||(s.jobs!==undefined&&!Array.isArray(s.jobs)))throw Error('invalid_tenant_state');
+ for(const key of ['staffUsers','staffSessions'])if(s[key]!==undefined&&(!s[key]||typeof s[key]!=='object'||Array.isArray(s[key])))throw Error('invalid_tenant_state');
  return s;
 }
 function indexes(s){
- validState(s);const logins=[],sessions=[];
- for(const [id,u] of Object.entries(s.staffUsers)){
+ validState(s);const logins=[],sessions=[],staffUsers=s.staffUsers||{},staffSessions=s.staffSessions||{};
+ for(const [id,u] of Object.entries(staffUsers)){
   if(!USER.test(id)||id!==u?.id||typeof u.login!=='string'||!LOGIN.test(u.login))throw Error('invalid_tenant_user');
   logins.push([u.login.toLowerCase(),id]);
  }
- for(const [hash,session] of Object.entries(s.staffSessions)){
-  if(!HASH.test(hash)||!session||!USER.test(session.userId)||!s.staffUsers[session.userId]||!Number.isSafeInteger(session.expiresAt))throw Error('invalid_tenant_session');
+ for(const [hash,session] of Object.entries(staffSessions)){
+  if(!HASH.test(hash)||!session||!USER.test(session.userId)||!staffUsers[session.userId]||!Number.isSafeInteger(session.expiresAt))throw Error('invalid_tenant_session');
   sessions.push([hash,session.userId]);
  }
  logins.sort((a,b)=>a[0].localeCompare(b[0]));sessions.sort((a,b)=>a[0].localeCompare(b[0]));
@@ -88,6 +88,10 @@ function createTenantStore(pool){
    const state=validState(r.rows[0].payload);
    const exact=await c.query('SELECT payload=$2::jsonb AS same FROM crm_tenant.organizations WHERE id=$1',[id,JSON.stringify(state)]);
    if(exact.rowCount!==1||exact.rows[0].same!==true)throw Error('tenant_roundtrip_mismatch');
+   // Older valid legacy snapshots may omit jobs. Keep the migration payload
+   // exact until after its PostgreSQL round-trip check, then expose an empty
+   // queue to tenant handlers without mutating an otherwise-read-only request.
+   if(state.jobs===undefined)state.jobs=[];
    const beforeState=structuredClone(state),before=indexes(state);
    const value=fn(state,r.rows[0].name);if(value&&typeof value.then==='function')throw Error('async_transaction_forbidden');
    const after=indexes(state);
@@ -130,4 +134,4 @@ function createTenantStore(pool){
  }
  return {register,login,transactByToken};
 }
-module.exports={initializeTenantSchema,createTenantStore};
+module.exports={initializeTenantSchema,createTenantStore,tenantIndexes:indexes};

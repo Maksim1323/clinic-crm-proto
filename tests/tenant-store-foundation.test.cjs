@@ -24,6 +24,12 @@ test('session lookup uses only a token hash and resolves actor in the locked cli
  state.staffSessions[identity.hash(made.token)].expiresAt=Date.now()-1;const expired=createTenantStore(sessionPool(state,made.token));await assert.rejects(expired.transactByToken(made.token,()=>null),/unauthorized/);
 });
 
+test('legacy state without jobs is exposed with an empty queue after exact JSON verification',async()=>{
+ const state={updates:[],conversations:{},sends:{}},made=identity.bootstrap(state,{login:'manager',name:'Manager'},{salt:'0'.repeat(32),hash:'0'.repeat(64)}),pool=sessionPool(state,made.token),store=createTenantStore(pool);
+ assert.equal(await store.transactByToken(made.token,s=>Array.isArray(s.jobs)&&s.jobs.length===0),true);
+ assert.equal(Object.hasOwn(state,'jobs'),false);
+ assert(!pool.queries.some(([q])=>q.startsWith('UPDATE crm_tenant.organizations')));
+});
 test('unchanged reads do not rewrite tenant payload or session indexes',async()=>{
  const state={updates:[],conversations:{},sends:{},jobs:[]},made=identity.bootstrap(state,{login:'manager',name:'Manager'},{salt:'0'.repeat(32),hash:'0'.repeat(64)}),pool=sessionPool(state,made.token),store=createTenantStore(pool);
  assert.equal(await store.transactByToken(made.token,(_s,u)=>u.role),'manager');

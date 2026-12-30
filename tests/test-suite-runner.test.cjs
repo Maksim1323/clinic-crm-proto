@@ -33,6 +33,7 @@ function safeIntegrationEnv(){
   TEST_SECURITY_DATABASE_URL:'crm_security_test',
   TEST_SECURITY_RESTORE_DATABASE_URL:'crm_security_restore_test',
   TEST_STAFF_ASSISTANT_DATABASE_URL:'crm_staff_assistant_test',
+  TEST_TENANT_MIGRATION_DATABASE_URL:'crm_tenant_migration_test',
   TEST_TELEGRAM_PATIENT_DATABASE_URL:'crm_telegram_patient_test',
   TEST_VAULT_INVENTORY_DATABASE_URL:'crm_vault_inventory_test'
  };
@@ -69,4 +70,6 @@ test('PostgreSQL preflight rejects database sharing, query overrides, and non-te
  assert(suites.validateIntegrationEnvironment(remoteOverride).some(item=>item.includes('TEST_MANUAL_DATABASE_URL')));
  const productionName=safeIntegrationEnv();productionName.TEST_MIGRATION_DATABASE_URL='postgresql://test@127.0.0.1:55439/production';
  assert(suites.validateIntegrationEnvironment(productionName).some(item=>item.includes('TEST_MIGRATION_DATABASE_URL')));
+ const wrongTenantName=safeIntegrationEnv();wrongTenantName.TEST_TENANT_MIGRATION_DATABASE_URL='postgresql://test@127.0.0.1:55439/other_tenant_migration_test';
+ assert(suites.validateIntegrationEnvironment(wrongTenantName).some(item=>item.includes('TEST_TENANT_MIGRATION_DATABASE_URL')));
 });
