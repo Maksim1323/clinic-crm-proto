@@ -3,15 +3,15 @@
 // actual PostgreSQL or external network. This is not a production isolation test.
 const {test}=require('node:test'),assert=require('node:assert/strict'),{Readable}=require('node:stream');
 const {createServer}=require('../src/app');const identity=require('../src/workflow/identity');const manual=require('../src/workflow/manual-records');
-function request(server,url,method='GET',data,token=''){
- const req=Readable.from(data?[Buffer.from(JSON.stringify(data))]:[]);req.method=method;req.url=url;req.headers=token?{authorization:'Bearer '+token}:{};req.socket={remoteAddress:'unit'};
+function request(server,url,method='GET',data,token='',extraHeaders={}){
+ const req=Readable.from(data?[Buffer.from(JSON.stringify(data))]:[]);req.method=method;req.url=url;req.headers={...(token?{authorization:'Bearer '+token}:{}),...extraHeaders};req.socket={remoteAddress:'unit'};
  return new Promise((resolve,reject)=>{const res={status:0,setHeader(){},writeHead(status){this.status=status;},end(body){try{resolve({status:this.status,data:JSON.parse(body)});}catch(e){reject(e);}}};Promise.resolve(server.listeners('request')[0](req,res)).catch(reject);});
 }
 function fixtures(){
  const make=(login,name,id,chatText)=>{const state={updates:[],conversations:{'42':{id:'42',name:'Тест',messages:[{id:'1',direction:'in',text:chatText}] }},sends:{},jobs:[]};const created=identity.bootstrap(state,{login,name},{salt:'0'.repeat(32),hash:'0'.repeat(64)});const actor=state.staffUsers[created.user.id];
   const record={name,phone:id==='p_'+'a'.repeat(32)?'111':'222',stageNum:1,history:[]};assert.equal(manual.save(state,'patient',id,{expectedVersion:null,record},actor).status,200);return {state,token:created.token,user:created.user};};
  const aid='p_'+'a'.repeat(32),bid='p_'+'b'.repeat(32),a=make('one','Клиника Один',aid,'Сообщение Один'),b=make('two','Клиника Два',bid,'Сообщение Два');
- b.state.conversations['99']={id:'99',name:'Чужой диалог',messages:[]};a.state.aiSettingsVersions=[{version:1,config:{facts:{name:'Один'}}}];b.state.aiSettingsVersions=[{version:1,config:{facts:{name:'Два'}}}];
+ b.state.conversations['99']={id:'99',name:'Чужой диалог',messages:[]};a.state.aiSettingsVersions=[{version:1,config:{facts:{name:'Один'},rules:[]}}];b.state.aiSettingsVersions=[{version:1,config:{facts:{name:'Два'},rules:[]}}];
  let directCalls=0,networkCalls=0;const registeredLogins=new Set();const store={ready:Promise.resolve(),kind:'synthetic',async check(){},async close(){},async transact(){directCalls++;throw Error('unscoped');},async login(login,password,name){return login==='one'&&password==='pass'&&name==='Один'?{status:200,user:a.user,token:a.token}:{status:401};},async register(data){if(!data||typeof data.organizationName!=='string'||!data.organizationName.trim())return {status:400,error:'Укажите название клиники.'};const issue=identity.credentials(data.login,data.name,data.password);if(issue)return {status:400,error:issue};const key=data.login.toLowerCase();if(registeredLogins.has(key)||[a,b].some(x=>Object.values(x.state.staffUsers).some(u=>u.login.toLowerCase()===key)))return {status:409,error:'Такой логин уже занят.'};registeredLogins.add(key);return {status:200,user:{id:'u_'+String(registeredLogins.size).padStart(32,'0'),login:data.login,name:data.name,role:'manager',active:true,passwordRevision:'synthetic',preferences:{},cardDisplay:{defaults:{},overrides:{}}},token:'r'.repeat(43)};},async transactByToken(token,fn){const target=[a,b].find(x=>x.token===token);if(!target)throw Error('unauthorized');const next=structuredClone(target.state),user=identity.resolve(next,token);if(!user)throw Error('unauthorized');const result=fn(next,user);target.state=next;return result;}};
  return {a,b,aid,bid,store,directCalls:()=>directCalls,networkCalls:()=>networkCalls,fetch:async()=>{networkCalls++;throw Error('unexpected_network');}};
 }
@@ -62,5 +62,34 @@ test('tenant public registration applies the unauthenticated per-address rate li
  const f=fixtures(),server=createServer({tenantStore:f.store,env:{}});try{
   for(let i=0;i<10;i++)assert.notEqual((await request(server,'/api/auth/register','POST',{})).status,429);
   assert.equal((await request(server,'/api/auth/register','POST',{})).status,429);
+ }finally{server.emit('close');}
+});
+test('tenant bot management API is session-scoped and its signed route ignores tenant IDs in webhook bodies',async()=>{
+ const f=fixtures(),calls=[],route='R'.repeat(43),secret='S'.repeat(43),routes=new Map([[route,{clinic:f.a,secret}]]);
+ const registry={
+  async ready(){},
+  async statusForToken(token){const clinic=[f.a,f.b].find(x=>x.token===token);if(!clinic)throw Error('unauthorized');return {connected:clinic===f.a,status:clinic===f.a?'active':'not_configured'};},
+  async connectForToken(token,botToken,options){calls.push(['connect',token,botToken,options]);return {connected:true,status:'active'};},
+  async rotateForToken(token,botToken,options){calls.push(['rotate',token,botToken,options]);return {connected:true,status:'active'};},
+  async disconnectForToken(token,options){calls.push(['disconnect',token,options]);return {connected:false,status:'disabled'};},
+  async reconcileForToken(token){calls.push(['reconcile',token]);return {connected:true,status:'active'};},
+  async processWebhook(receivedRoute,receivedSecret,update,processUpdate){const found=routes.get(receivedRoute);if(!found||receivedSecret!==found.secret)throw Error('invalid_webhook');const next=structuredClone(found.clinic.state),result=processUpdate(next,update);found.clinic.state=next;return result;}
+ };
+ const server=createServer({tenantStore:f.store,tenantBotRegistry:registry,env:{}});try{
+  assert.equal((await request(server,'/api/manage/telegram/bot')).status,401);
+  assert.deepEqual((await request(server,'/api/manage/telegram/bot','GET',null,f.a.token)).data,{connected:true,status:'active'});
+  const invalid=await request(server,'/api/manage/telegram/bot','POST',{botToken:'123456:'+'a'.repeat(35),organizationId:f.bid},f.a.token);assert.equal(invalid.status,400);assert.equal(calls.length,0);
+  assert.equal((await request(server,'/api/manage/telegram/bot','POST',{botToken:'123456:'+'a'.repeat(35),replaceExistingWebhook:true},f.a.token)).status,200);
+  assert.deepEqual(calls[0],['connect',f.a.token,'123456:'+'a'.repeat(35),{replaceExistingWebhook:true}]);
+  assert.equal((await request(server,'/api/manage/telegram/bot/rotate','POST',{botToken:'123456:'+'b'.repeat(35)},f.a.token)).status,200);
+  assert.equal(calls[1][0],'rotate');
+  assert.equal((await request(server,'/api/manage/telegram/bot/reconcile','POST',{},f.a.token)).status,200);
+  assert.equal((await request(server,'/api/manage/telegram/bot','DELETE',{},f.a.token)).status,200);
+  const update={update_id:987,message:{message_id:987,chat:{id:333,type:'private'},text:'Синтетический входящий запрос'},organizationId:f.bid};
+  assert.equal((await request(server,'/api/telegram/webhook/'+route,'POST',update,'',{'x-telegram-bot-api-secret-token':'wrong'})).status,403);
+  assert.equal((await request(server,'/api/telegram/webhook/'+route,'POST',update,'',{'x-telegram-bot-api-secret-token':secret})).status,200);
+  assert(f.a.state.conversations['333']);assert.equal(f.b.state.conversations['333'],undefined);assert.equal(f.a.state.conversations['333'].messages.at(-1).text,'Синтетический входящий запрос');
+  assert.equal((await request(server,'/api/telegram/webhook/'+route,'GET')).status,405);
+  assert(!JSON.stringify((await request(server,'/api/manage/telegram/bot','GET',null,f.a.token)).data).includes('123456:'+'a'.repeat(35)));
  }finally{server.emit('close');}
 });

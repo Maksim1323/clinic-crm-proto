@@ -11,9 +11,10 @@ let server;try{server=createRuntimeServer();}catch(error){
     tenant_database_url_not_supported:'Для штатного tenant режима используется DATABASE_URL; TENANT_DATABASE_URL предназначен только для отдельной операции подготовки.',
     legacy_telegram_configuration_removed:'Удалите устаревшие TELEGRAM_BOT_TOKEN и TELEGRAM_WEBHOOK_SECRET из Environment.',
     tenant_restricted_staff_mode_not_supported:'CRM_STAFF_ACCESS_MODE=restricted пока несовместим с tenant storage.',
-    unsafe_tenant_configuration:'Tenant mode не поддерживает глобальную Telegram MTProto-конфигурацию.'
+    unsafe_tenant_configuration:'Tenant mode не поддерживает глобальную Telegram MTProto-конфигурацию.',
+    bot_encryption_key_required:'Для tenant Bot API задайте TENANT_BOT_ENCRYPTION_KEY как 64 шестнадцатеричных символа.'
   };
-  const safeReason=/^(?:invalid_staff_access_mode|invalid_staff_password_mode|restricted_staff_access_requires_hash_only_passwords|restricted_staff_mode_requires_single_store|tenant_database_configuration_required|tenant_restricted_staff_mode_not_supported|unsafe_tenant_configuration)$/.test(error.message)?error.message:'configuration_unavailable';
+  const safeReason=/^(?:invalid_staff_access_mode|invalid_staff_password_mode|restricted_staff_access_requires_hash_only_passwords|restricted_staff_mode_requires_single_store|tenant_database_configuration_required|tenant_restricted_staff_mode_not_supported|unsafe_tenant_configuration|bot_encryption_key_required|tenant_bot_registry_unavailable)$/.test(error.message)?error.message:'configuration_unavailable';
   console.error('Запуск остановлен: '+(messages[error.message]||'проверьте конфигурацию сервиса ('+safeReason+').'));
   process.exit(1);
 }
@@ -21,7 +22,7 @@ server.ready.then(()=>server.listen(port,'0.0.0.0',()=>console.log('Сервис
   .catch(error=>{
     if(error.message==='integration_secrets_key_required')console.error('Запуск остановлен: задайте INTEGRATION_SECRETS_KEY — сохранённые настройки интеграций не удалось расшифровать.');
     else {
-      const reason=/^(?:invalid_relational_[a-z_]+|relational_[a-z_]+|legacy_state_roundtrip_mismatch|unsupported_relational_schema|restricted_staff_mode_[a-z_]+|tenant_database_mismatch|unsupported_tenant_schema|tenant_storage_unavailable)$/.test(error.message)?error.message:'storage_unavailable';
+      const reason=/^(?:invalid_relational_[a-z_]+|relational_[a-z_]+|legacy_state_roundtrip_mismatch|unsupported_relational_schema|restricted_staff_mode_[a-z_]+|tenant_database_mismatch|unsupported_tenant_schema|unsupported_bot_schema|bot_encryption_key_mismatch|tenant_storage_unavailable)$/.test(error.message)?error.message:'storage_unavailable';
       console.error('Запуск остановлен: проверка хранилища или режима доступа не пройдена ('+reason+'). Автоматическое создание или миграция tenant-схемы не выполняется.');
     }
     server.close();process.exitCode=1;

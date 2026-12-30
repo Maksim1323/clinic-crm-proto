@@ -13,7 +13,8 @@
     "test:api": "node --test tests/server.test.cjs",
     "check:storage": "node scripts/check-storage.js",
     "test:ui": "node --test tests/journey.test.cjs",
-    "telegram:session": "node scripts/telegram-session.cjs"
+    "telegram:session": "node scripts/telegram-session.cjs",
+    "tenant:bot-schema": "node scripts/prepare-tenant-bot-schema.js"
   },
   "engines": {
     "node": ">=20"

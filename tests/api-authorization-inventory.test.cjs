@@ -8,6 +8,7 @@ const staffId='u_'+'a'.repeat(32),patientId='p_'+'b'.repeat(32),taskId='t_'+'c'.
 const protectedRoutes=[
  ['GET','/api/auth/me'],['POST','/api/auth/logout'],['POST','/api/auth/password'],['POST','/api/auth/preferences'],
  ['GET','/api/channels'],['GET','/api/manage/integrations'],['PUT','/api/manage/integrations'],
+ ['GET','/api/manage/telegram/bot'],['POST','/api/manage/telegram/bot'],['DELETE','/api/manage/telegram/bot'],['POST','/api/manage/telegram/bot/rotate'],['POST','/api/manage/telegram/bot/reconcile'],
  ['POST','/api/telegram/test-bot'],['GET','/api/telegram/test-webhook'],['POST','/api/telegram/test-webhook'],
  ['GET','/api/staff'],['GET','/api/manage/staff'],['POST','/api/manage/staff'],['GET','/api/manage/staff-credentials'],
  ['POST','/api/manage/staff-batch'],['POST',`/api/manage/staff/${staffId}`],['DELETE',`/api/manage/staff/${staffId}`],['GET','/api/manage/audit'],

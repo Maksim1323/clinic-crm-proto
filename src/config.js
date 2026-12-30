@@ -14,6 +14,8 @@ function readConfig(env, dataFile) {
     telegramApiId: env.TELEGRAM_API_ID || '',
     telegramApiHash: env.TELEGRAM_API_HASH || '',
     telegramSession: env.TELEGRAM_SESSION || '',
+    // Tenant Bot API webhooks use a trusted configured origin, never the Host header.
+    telegramWebhookBaseUrl: env.TELEGRAM_WEBHOOK_BASE_URL || env.RENDER_EXTERNAL_URL || '',
     vkGroupId: env.VK_GROUP_ID || '',
     vkAccessToken: env.VK_COMMUNITY_ACCESS_TOKEN || '',
     vkCallbackSecret: env.VK_CALLBACK_SECRET || '',

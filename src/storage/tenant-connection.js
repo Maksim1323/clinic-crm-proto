@@ -3,6 +3,7 @@
 // store, and it must not be used as the ordinary server's unscoped store.
 const {Pool}=require('pg');
 const {createTenantStore}=require('./tenant-store');
+const {createTenantBotRegistry}=require('./tenant-bot-registry');
 const REQUIRED_COLUMNS={
  schema_version:{id:['integer',true],version:['integer',true]},
  organizations:{id:['text',true],name:['text',true],payload:['jsonb',true],revision:['bigint',true]},
@@ -52,6 +53,7 @@ function openTenantConnection({databaseUrl,expectedDatabase,legacyDatabaseName,s
  async function close(){if(closed)return;closed=true;await pool.end().catch(()=>{});}
  return {ready,kind:'tenant-postgres',
   async check(){await ready;await pool.query('SELECT 1');},
+  createBotRegistry(options){return createTenantBotRegistry({pool,...options});},
   async transact(){throw Error('unscoped_tenant_transaction_forbidden');},
   async transactByToken(token,fn){await ready;return store.transactByToken(token,fn);},
   async login(login,password,clinicName){await ready;return store.login(login,password,clinicName);},

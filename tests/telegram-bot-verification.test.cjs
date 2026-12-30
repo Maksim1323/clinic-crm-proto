@@ -9,8 +9,8 @@ test('Telegram bot verification uses getMe and rejects wrong or untrusted identi
  await assert.rejects(verifyTelegramBot(token,async()=>{throw Error('includes fake secret '+token);}),e=>e.message==='bot_verification_failed'&&!String(e.stack).includes(token));
  for(const value of ['bad','1:'+('a'.repeat(35)),'123456:'+('a'.repeat(35))+'/getMe'])await assert.rejects(verifyTelegramBot(value,external),/invalid_bot/);
 });
-test('webhook inspection is read-only and webhook activation retains pending updates',async()=>{
- const calls=[],client=createTelegram(async(url,body)=>{calls.push({url,body});return {ok:true,result:{url:'https://example.invalid/previous'}};},'test-token');
- const info=await client.getWebhookInfo();assert.equal(info.ok,true);await client.setWebhook('https://example.invalid/new','test-secret');
- assert.deepEqual(calls,[{url:'https://api.telegram.org/bottest-token/getWebhookInfo',body:{}},{url:'https://api.telegram.org/bottest-token/setWebhook',body:{url:'https://example.invalid/new',secret_token:'test-secret',allowed_updates:['message'],drop_pending_updates:false}}]);
+test('webhook inspection is read-only, setup retains pending updates, and deletion does not drop them',async()=>{
+ const calls=[],client=createTelegram(async(url,body)=>{calls.push({url,body});return {ok:true,result:url.endsWith('/getWebhookInfo')?{url:'https://example.invalid/previous'}:true};},'test-token');
+ const info=await client.getWebhookInfo();assert.equal(info.ok,true);await client.setWebhook('https://example.invalid/new','test-secret');await client.deleteWebhook();
+ assert.deepEqual(calls,[{url:'https://api.telegram.org/bottest-token/getWebhookInfo',body:{}},{url:'https://api.telegram.org/bottest-token/setWebhook',body:{url:'https://example.invalid/new',secret_token:'test-secret',allowed_updates:['message'],drop_pending_updates:false}},{url:'https://api.telegram.org/bottest-token/deleteWebhook',body:{drop_pending_updates:false}}]);
 });

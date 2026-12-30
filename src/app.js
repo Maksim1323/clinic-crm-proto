@@ -34,6 +34,7 @@ const restrictedRoles=require('./workflow/restricted-role-routes');
 const managementOverview=require('./workflow/management-overview');
 const managementFinance=require('./workflow/management-finance');
 const integrationSettings=require('./workflow/integration-settings');
+const tenantBotCrypto=require('./storage/tenant-bot-crypto');
 const {isDeepStrictEqual}=require('node:util');
 
 function createServer(options={}) {
@@ -75,6 +76,13 @@ function createServer(options={}) {
   if(tenantStore&&(!tenantStore.ready||typeof tenantStore.ready.then!=='function'||typeof tenantStore.check!=='function'||typeof tenantStore.login!=='function'||typeof tenantStore.register!=='function'||typeof tenantStore.transactByToken!=='function'||typeof tenantStore.close!=='function'))throw Error('invalid_tenant_store');
   const store=tenantStore?{ready:tenantStore.ready,kind:tenantStore.kind,transact:async()=>{throw Error('unscoped_tenant_transaction_forbidden');},close:()=>tenantStore.close()}:options.testStore||openTransactionStore(config);
   const external=createExternalClient(callFetch);
+  let tenantBotRegistry=options.tenantBotRegistry||null;
+  if(tenantBotRegistry&&!tenantStore)throw Error('tenant_bot_registry_requires_tenant_store');
+  if(tenantStore&&env.TENANT_BOT_ENCRYPTION_KEY){
+    const key=tenantBotCrypto.keyFromEnv(env.TENANT_BOT_ENCRYPTION_KEY);
+    if(!tenantBotRegistry){if(typeof tenantStore.createBotRegistry!=='function')throw Error('tenant_bot_registry_unavailable');tenantBotRegistry=tenantStore.createBotRegistry({key,external,webhookBaseUrl:config.telegramWebhookBaseUrl});}
+  }
+  if(tenantBotRegistry&&(!tenantStore||typeof tenantBotRegistry.ready!=='function'||typeof tenantBotRegistry.connectForToken!=='function'||typeof tenantBotRegistry.rotateForToken!=='function'||typeof tenantBotRegistry.disconnectForToken!=='function'||typeof tenantBotRegistry.reconcileForToken!=='function'||typeof tenantBotRegistry.statusForToken!=='function'||typeof tenantBotRegistry.processWebhook!=='function'))throw Error('invalid_tenant_bot_registry');
   const externalSchedule=createExternalScheduleClient(options.externalScheduleDependencies||{});
   // Local experimental injection remains separate from the new tenant adapter.
   const testOrganizations=options.testOrganizations||null,testBots=options.testBots||null;
@@ -140,6 +148,16 @@ function createServer(options={}) {
   function equal(a,b){const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&crypto.timingSafeEqual(x,y);}
   function json(res,status,data){const body=JSON.stringify(data);res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(body);}
   function fail(res,status,message){json(res,status,{error:message});}
+  function tenantBotFailure(res,e){
+    if(e.message==='unauthorized'){fail(res,401,'Сессия закончилась. Войдите снова.');return true;}
+    if(e.message==='forbidden'){fail(res,403,'Только управляющий может управлять Telegram-ботом.');return true;}
+    if(['invalid_bot','invalid_bot_token'].includes(e.message)){fail(res,400,'Проверьте токен бота.');return true;}
+    if(['bot_verification_failed','webhook_inspection_failed'].includes(e.message)){fail(res,502,'Telegram не подтвердил настройки бота.');return true;}
+    if(e.message==='webhook_result_unknown'){json(res,502,{error:'Результат операции с Telegram неизвестен. Проверьте статус и выполните сверку.',code:'webhook_result_unknown',unknownOutcome:true});return true;}
+    if(['bot_already_connected','bot_not_connected','bot_identity_mismatch','webhook_already_configured','webhook_ownership_mismatch','webhook_result_unresolved','webhook_operation_in_progress'].includes(e.message)){fail(res,409,'Операция конфликтует с текущей настройкой бота. Проверьте статус или выполните сверку.');return true;}
+    if(['webhook_base_url_required','invalid_webhook_base_url','bot_encryption_key_required','bot_encryption_key_mismatch','unsupported_bot_schema','invalid_bot_configuration','tenant_bot_registry_unavailable','tenant_roundtrip_mismatch'].includes(e.message)){fail(res,503,'Tenant Telegram Bot API не настроен или временно недоступен.');return true;}
+    return false;
+  }
   function plain(res,status,value){res.writeHead(status,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(String(value));}
   const authFailures=new Map();
   function limitBootstrap(req){const key=req.socket.remoteAddress||'unknown',now=Date.now(),r=(authFailures.get(key)||[]).filter(t=>now-t<60000);if(r.length>=10)return false;r.push(now);authFailures.set(key,r);return true;}
@@ -407,6 +425,14 @@ function createServer(options={}) {
       await store.ready;if(testOrganizations)await testOrganizations.ready;
       if(req.method==='GET'&&files(req,res,pathname))return;
       if(req.method==='GET'&&pathname==='/health'){if(tenantStore)await tenantStore.check();else if(testOrganizations)await testOrganizations.check();else await store.transact(()=>null);return json(res,200,{status:'ok',mode:tenantStore?'tenant':testOrganizations?'experimental-multiclinic':'single-clinic',storage:store.kind});}
+      const tenantWebhookPath=pathname.match(/^\/api\/telegram\/webhook\/([A-Za-z0-9_-]{43})$/);
+      if(tenantStore&&tenantWebhookPath){
+        if(req.method!=='POST')return fail(res,405,'Метод не поддерживается');
+        if(!tenantBotRegistry)return fail(res,503,'Подключение tenant Telegram Bot API не настроено.');
+        const update=await body(req,1024*1024);if(!update||typeof update!=='object'||Array.isArray(update))return fail(res,400,'Некорректное обновление Telegram.');
+        try{const result=await tenantBotRegistry.processWebhook(tenantWebhookPath[1],req.headers['x-telegram-bot-api-secret-token'],update,(state,value)=>processTelegramUpdate(state,value));return json(res,result.status,result.data);}
+        catch(e){if(e.message==='invalid_webhook')return fail(res,403,'Недопустимый webhook.');if(e.message==='invalid_update')return fail(res,400,'Некорректное обновление Telegram.');if(['unsupported_bot_schema','bot_encryption_key_mismatch','bot_credentials_unavailable','tenant_roundtrip_mismatch'].includes(e.message))return fail(res,503,'Webhook временно недоступен.');throw e;}
+      }
       if(tenantStore&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||pathname.startsWith('/api/telegram/webhook/')||['/api/vk/callback','/api/whatsapp/webhook'].includes(pathname)))return fail(res,503,'Webhook пока недоступен в многоклиническом режиме.');
       if(testOrganizations&&['/api/vk/callback','/api/whatsapp/webhook'].includes(pathname))return fail(res,503,'Функция выключена в изолированном эксперименте.');
       if(testOrganizations&&(pathname==='/api/setup-webhook'||pathname==='/api/telegram/webhook'||!testBots&&pathname.startsWith('/api/telegram/')))return fail(res,503,'Функция выключена в изолированном эксперименте.');
@@ -481,6 +507,32 @@ function createServer(options={}) {
         ?scoped.transactByToken(token,(s,u)=>authorized(s,u,fn)).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
         :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');return authorized(s,u,fn);});
       await tx(()=>null);
+      const tenantBotPath=pathname.match(/^\/api\/manage\/telegram\/bot(?:\/(rotate|reconcile))?$/);
+      if(tenantStore&&tenantBotPath){
+        if(!tenantBotRegistry)return fail(res,503,'Tenant Telegram Bot API не настроен.');
+        const subroute=tenantBotPath[1]||'';
+        if(req.method==='GET'&&!subroute){try{return json(res,200,await tenantBotRegistry.statusForToken(token));}catch(e){if(tenantBotFailure(res,e))return;throw e;}}
+        if(req.method==='POST'&&subroute==='reconcile'){
+          const d=await body(req,1024);if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).length)return fail(res,400,'Сверка не принимает данные.');
+          if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');
+          try{return json(res,200,await tenantBotRegistry.reconcileForToken(token));}catch(e){if(tenantBotFailure(res,e))return;throw e;}
+        }
+        if(req.method==='POST'&&(!subroute||subroute==='rotate')){
+          const d=await body(req,4096),allowed=['botToken','replaceExistingWebhook'];
+          if(!d||typeof d!=='object'||Array.isArray(d)||typeof d.botToken!=='string'||Object.keys(d).some(k=>!allowed.includes(k))||('replaceExistingWebhook'in d&&typeof d.replaceExistingWebhook!=='boolean'))return fail(res,400,'Передайте токен бота и, при необходимости, явное подтверждение замены webhook.');
+          if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');
+          try{
+            const result=subroute==='rotate'?await tenantBotRegistry.rotateForToken(token,d.botToken,{replaceExistingWebhook:d.replaceExistingWebhook===true}):await tenantBotRegistry.connectForToken(token,d.botToken,{replaceExistingWebhook:d.replaceExistingWebhook===true});
+            return json(res,200,result);
+          }catch(e){if(tenantBotFailure(res,e))return;throw e;}
+        }
+        if(req.method==='DELETE'&&!subroute){
+          const d=await body(req,1024);if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).some(k=>k!=='confirmExternalWebhook')||('confirmExternalWebhook'in d&&typeof d.confirmExternalWebhook!=='boolean'))return fail(res,400,'Проверьте подтверждение отключения webhook.');
+          if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');
+          try{return json(res,200,await tenantBotRegistry.disconnectForToken(token,{confirmExternalWebhook:d.confirmExternalWebhook===true}));}catch(e){if(tenantBotFailure(res,e))return;throw e;}
+        }
+        return fail(res,405,'Метод не поддерживается');
+      }
       // These adapters are process-global, not organization-scoped. Fail closed
       // until tenant-specific integration settings and schedule ownership exist.
       if(scoped&&pathname==='/api/manage/integrations')return fail(res,503,'Настройка интеграций пока недоступна в многоклиническом режиме.');
@@ -802,6 +854,7 @@ function createServer(options={}) {
     }catch(e){if(e.httpStatus)return fail(res,e.httpStatus,e.message);if(e.message==='too_large')return fail(res,413,'Слишком большой запрос');if(e.message==='bad_json')return fail(res,400,'Некорректный JSON');console.error('Ошибка запроса:',/^(?:invalid_relational_[a-z_]+|relational_[a-z_]+|legacy_state_roundtrip_mismatch|unsupported_relational_schema)$/.test(e.message)?e.message:(e.code||e.name||'error'));return fail(res,502,'Ошибка сервиса или хранилища. Проверьте настройки и журналы Render.');}
   });
   server.ready=integrationInitPromise.then(async()=>{
+    if(tenantBotRegistry)await tenantBotRegistry.ready();
     if(config.staffAccessMode!=='restricted')return;
     if(typeof store.inspect!=='function')throw Error('restricted_staff_mode_read_only_preflight_unavailable');
     const report=await store.inspect(state=>restrictedRoles.readiness(state,aiSettings.current(state).config));

@@ -13,6 +13,9 @@ function createTelegram(external, token) {
   function getWebhookInfo() {
     return external(`https://api.telegram.org/bot${token}/getWebhookInfo`, {});
   }
-  return {send, setWebhook, getMe, getWebhookInfo};
+  function deleteWebhook() {
+    return external(`https://api.telegram.org/bot${token}/deleteWebhook`, {drop_pending_updates:false});
+  }
+  return {send, setWebhook, getMe, getWebhookInfo, deleteWebhook};
 }
 module.exports = {createTelegram};
