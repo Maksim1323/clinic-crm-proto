@@ -41,8 +41,9 @@ function createServer(options={}) {
   const config=readConfig(env,options.dataFile),{admin}=config;
   const environmentConfig={...config};
   const integrationSecretsKey=integrationSettings.keyFromEnv(env.INTEGRATION_SECRETS_KEY);
-  let activeIntegrationSettings=integrationSettings.fromEnvironment(environmentConfig);
-  let integrationSource='environment',integrationsInitialized=false;
+  // Never let process-wide provider credentials become tenant runtime state.
+  let activeIntegrationSettings=options.tenantStore?integrationSettings.blank():integrationSettings.fromEnvironment(environmentConfig);
+  let integrationSource=options.tenantStore?'unavailable':'environment',integrationsInitialized=false;
   const autoEnabled=integrationSettings.AUTO_REPLY_ENABLED;
   let ai,telegramUser,vk,whatsapp,gmail,mailru;
   const legacyBotConfigurationPresent=!!(env.TELEGRAM_BOT_TOKEN||env.TELEGRAM_WEBHOOK_SECRET);
@@ -385,7 +386,7 @@ function createServer(options={}) {
   let processing=false,closed=false;
   function schedule(){if(!closed&&!testOrganizations&&!tenantStore)setImmediate(()=>drain().catch(()=>console.error('Ошибка очереди ИИ')));}
   async function drain(){
-    if(processing||closed)return;processing=true;
+    if(processing||closed||tenantStore)return;processing=true;
     try{while(!closed){const task=await claimJob();if(!task)break;if(task.skip)continue;if(task.notice){await deliver(task);continue;}const outcome=await generate(task),send=await prepareSend(task,outcome);if(send)await deliver(send);}}
     finally{processing=false;}
   }
@@ -396,7 +397,7 @@ function createServer(options={}) {
     const settings=stored.restoreDrill?integrationSettings.blank():stored.cipher?integrationSettings.decrypt(stored.cipher,integrationSecretsKey):integrationSettings.fromEnvironment(environmentConfig);
     await applyRuntimeIntegrationSettings(settings,stored.restoreDrill?'restore-drill':stored.cipher?'crm':'environment',{activate:false});
   });
-  const timer=setInterval(schedule,2000);timer.unref();const channelTimer=setInterval(pollChannels,config.channelPollIntervalMs);channelTimer.unref();const telegramTimer=setInterval(()=>{if(channelConfigured('telegram')&&telegramUser?.needsStart())startTelegramAccount();},config.channelPollIntervalMs);telegramTimer.unref();
+  const workerTimers=tenantStore?[]:[setInterval(schedule,2000),setInterval(pollChannels,config.channelPollIntervalMs),setInterval(()=>{if(channelConfigured('telegram')&&telegramUser?.needsStart())startTelegramAccount();},config.channelPollIntervalMs)];workerTimers.forEach(timer=>timer.unref());
   const telegramBootPromise=integrationInitPromise.then(async()=>{schedule();const poll=pollChannels().catch(()=>{}),telegramStart=startTelegramAccount();await Promise.all([poll,telegramStart]);return telegramStart;}).catch(()=>({ok:false}));
   function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/integration-settings-ui.js':['js/integration-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8'],'/js/external-schedule-ui.js':['js/external-schedule-ui.js','text/javascript; charset=utf-8'],'/js/ui-events.js':['js/ui-events.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
   const server=http.createServer(async(req,res)=>{
@@ -805,6 +806,6 @@ function createServer(options={}) {
     if(typeof store.inspect!=='function')throw Error('restricted_staff_mode_read_only_preflight_unavailable');
     const report=await store.inspect(state=>restrictedRoles.readiness(state,aiSettings.current(state).config));
     if(!restrictedRoles.readyToEnable(report))throw Error('restricted_staff_mode_preflight_failed');
-  });Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;clearInterval(timer);clearInterval(channelTimer);if(telegramTimer)clearInterval(telegramTimer);mailru.close();telegramUser.close().catch(()=>{}).finally(()=>store.close().catch(()=>{}));});return server;
+  });Object.defineProperty(server,'telegramReady',{get:()=>telegramBootPromise});server.once('close',()=>{closed=true;workerTimers.forEach(timer=>clearInterval(timer));mailru.close();telegramUser.close().catch(()=>{}).finally(()=>store.close().catch(()=>{}));});return server;
 }
 module.exports={createServer};

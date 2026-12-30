@@ -16,7 +16,7 @@ function fixtures(){
  return {a,b,aid,bid,store,directCalls:()=>directCalls,networkCalls:()=>networkCalls,fetch:async()=>{networkCalls++;throw Error('unexpected_network');}};
 }
 test('tenant API resolves scope from session and blocks shared global resources',async()=>{
- const f=fixtures();let scheduleCalls=0;const server=createServer({tenantStore:f.store,env:{STAFF_PASSWORD_VAULT_KEY:'a1'.repeat(32),INTEGRATION_SECRETS_KEY:'b2'.repeat(32)},fetch:f.fetch,externalScheduleDependencies:{fetch:async()=>{scheduleCalls++;throw Error('unexpected_external_schedule_call');}}});try{
+ const f=fixtures();let scheduleCalls=0;const server=createServer({tenantStore:f.store,env:{STAFF_PASSWORD_VAULT_KEY:'a1'.repeat(32),INTEGRATION_SECRETS_KEY:'b2'.repeat(32),GEMINI_API_KEY:'synthetic-global-key'},fetch:f.fetch,externalScheduleDependencies:{fetch:async()=>{scheduleCalls++;throw Error('unexpected_external_schedule_call');}}});try{
  assert.equal((await request(server,'/health')).status,200);const status=await request(server,'/api/auth/status');assert.equal(status.data.clinicNameRequired,true);assert.equal(status.data.registrationAvailable,true);
  assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass'})).status,400);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'wrong'})).status,401);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'Один'})).status,200);
  const channels=await request(server,'/api/channels','GET',null,f.a.token);assert.equal(channels.status,200);assert.equal(channels.data.aiAutoReplyEnabled,false);assert(channels.data.items.every(item=>!item.configured&&!item.enabled));
@@ -34,7 +34,7 @@ test('tenant API resolves scope from session and blocks shared global resources'
  const one=await request(server,'/api/manual?tenant_id=other','GET',null,f.a.token),two=await request(server,'/api/manual?tenant_id=other','GET',null,f.b.token);assert.deepEqual(one.data.patients.map(x=>x.id),[f.aid]);assert.deepEqual(two.data.patients.map(x=>x.id),[f.bid]);
  assert.equal((await request(server,'/api/manual/patients/'+f.bid,'PUT',{tenant_id:'other',expectedVersion:1,record:{name:'Попытка',phone:'123',stageNum:1,history:[]}},f.a.token)).status,409);assert.equal(f.b.state.manualPatients[f.bid].name,'Клиника Два');
  assert.equal((await request(server,'/api/telegram/conversations/99?tenant_id=other','GET',null,f.a.token)).status,404);
- assert.equal((await request(server,'/api/telegram/conversations/42','GET',null,f.a.token)).data.messages[0].text,'Сообщение Один');assert.equal((await request(server,'/api/telegram/conversations/42','GET',null,f.b.token)).data.messages[0].text,'Сообщение Два');
+ const conversationA=await request(server,'/api/telegram/conversations/42','GET',null,f.a.token),conversationB=await request(server,'/api/telegram/conversations/42','GET',null,f.b.token);assert.equal(conversationA.data.messages[0].text,'Сообщение Один');assert.equal(conversationB.data.messages[0].text,'Сообщение Два');assert.equal(conversationA.data.aiConfigured,false,'global AI credentials must not activate in tenant mode');assert.equal(conversationB.data.aiConfigured,false,'global AI credentials must not activate for any tenant');
  assert.deepEqual((await request(server,'/api/staff','GET',null,f.a.token)).data.map(x=>x.name),['Клиника Один']);
  assert.equal((await request(server,'/api/manage/staff/'+f.b.user.id,'POST',{tenant_id:'other',active:false},f.a.token)).status,404);assert.equal(f.b.state.staffUsers[f.b.user.id].active,true);
  const audit=await request(server,'/api/manage/audit','GET',null,f.a.token);assert(!JSON.stringify(audit.data).includes('Клиника Два'));
@@ -47,6 +47,12 @@ test('tenant API resolves scope from session and blocks shared global resources'
  assert.equal(f.directCalls(),0);assert.equal(f.networkCalls(),0);
  await request(server,'/api/auth/logout','POST',{},f.a.token);assert.equal((await request(server,'/api/manual','GET',null,f.a.token)).status,401);assert.equal((await request(server,'/api/manual','GET',null,f.b.token)).status,200);
  }finally{server.emit('close');}
+});
+test('tenant mode does not create process-wide background worker timers',async()=>{
+ const f=fixtures(),originalSetInterval=global.setInterval;let intervals=0,server;
+ global.setInterval=(...args)=>{intervals++;return originalSetInterval(...args);};
+ try{server=createServer({tenantStore:f.store,env:{}});}finally{global.setInterval=originalSetInterval;}
+ try{await server.ready;assert.equal(intervals,0);}finally{server.emit('close');}
 });
 test('tenant mode rejects global bot, global webhook and simulated adapters',()=>{
  const f=fixtures();for(const options of [{tenantStore:f.store,env:{TELEGRAM_BOT_TOKEN:'fake'}},{tenantStore:f.store,env:{TELEGRAM_WEBHOOK_SECRET:'fake'}},{tenantStore:f.store,testStore:{},env:{}},{tenantStore:f.store,testOrganizations:{},env:{}}])assert.throws(()=>createServer(options),/unsafe_tenant_configuration/);
