@@ -11,15 +11,32 @@ function start(env){
  });
 }
 
-test('Render startup names the required PostgreSQL URL when it is missing',()=>{
+test('ordinary startup requires an explicit storage mode',()=>{
  const result=start({RENDER:'true'});
  assert.equal(result.status,1);
- assert.match(result.stderr,/DATABASE_URL.*Internal Database URL.*same region|DATABASE_URL.*Internal Database URL.*том же регионе/i);
- assert.doesNotMatch(result.stderr,/configuration_unavailable/);
+ assert.match(result.stderr,/CRM_STORAGE_MODE/);
+ assert.doesNotMatch(result.stderr,/DATABASE_URL|configuration_unavailable/);
 });
 
-test('Render startup identifies retired Bot API variables without echoing environment values',()=>{
- const result=start({RENDER:'true',DATABASE_URL:'postgresql://synthetic:placeholder@127.0.0.1:5432/test',TELEGRAM_BOT_TOKEN:'synthetic-placeholder'});
+test('tenant startup fails fast when DATABASE_URL or TENANT_DATABASE_NAME is missing',()=>{
+ const missingUrl=start({RENDER:'true',CRM_STORAGE_MODE:'tenant'});
+ assert.equal(missingUrl.status,1);assert.match(missingUrl.stderr,/DATABASE_URL/);
+ const missingName=start({RENDER:'true',CRM_STORAGE_MODE:'tenant',DATABASE_URL:'postgresql://synthetic:placeholder@127.0.0.1:5432/clinic_test'});
+ assert.equal(missingName.status,1);assert.match(missingName.stderr,/TENANT_DATABASE_NAME/);
+ assert.doesNotMatch(missingName.stderr,/synthetic:placeholder/);
+});
+
+test('legacy storage is explicit and forbidden on Render/production',()=>{
+ const render=start({RENDER:'true',CRM_STORAGE_MODE:'legacy'});
+ assert.equal(render.status,1);assert.match(render.stderr,/Legacy storage запрещён/);
+ const production=start({NODE_ENV:'production',CRM_STORAGE_MODE:'legacy'});
+ assert.equal(production.status,1);assert.match(production.stderr,/Legacy storage запрещён/);
+ const invalid=start({CRM_STORAGE_MODE:'postgres'});
+ assert.equal(invalid.status,1);assert.match(invalid.stderr,/CRM_STORAGE_MODE должен быть tenant или legacy/);
+});
+
+test('tenant startup rejects retired global Telegram configuration without echoing values',()=>{
+ const result=start({RENDER:'true',CRM_STORAGE_MODE:'tenant',DATABASE_URL:'postgresql://synthetic:placeholder@127.0.0.1:5432/clinic_test',TENANT_DATABASE_NAME:'clinic_test',TELEGRAM_BOT_TOKEN:'synthetic-placeholder'});
  assert.equal(result.status,1);
  assert.match(result.stderr,/TELEGRAM_BOT_TOKEN.*TELEGRAM_WEBHOOK_SECRET/);
  assert.doesNotMatch(result.stderr,/synthetic:placeholder|synthetic-placeholder/);

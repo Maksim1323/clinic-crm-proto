@@ -8,10 +8,10 @@
 
 ```bash
 npm ci
-npm start
+CRM_STORAGE_MODE=legacy npm start
 ```
 
-Откройте `http://localhost:10000`. Для другого порта задайте `PORT`, например `PORT=8000 npm start`. Пока секреты не настроены, интерфейс открывается, но Telegram и ИИ не подключены.
+`CRM_STORAGE_MODE` задаётся явно: `legacy` — только для локальной разработки; `tenant` — штатный режим с проверенным `crm_tenant` в PostgreSQL. Без режима запуск остановится, а legacy запрещён в production/Render. Windows PowerShell: `$env:CRM_STORAGE_MODE='legacy'; npm start`. Откройте `http://localhost:10000`. Для другого порта задайте `PORT`, например `PORT=8000 CRM_STORAGE_MODE=legacy npm start`. Пока секреты не настроены, интерфейс открывается, но Telegram и ИИ не подключены.
 
 ```bash
 npm test        # API + браузерный smoke-тест без реальных ключей
@@ -24,7 +24,8 @@ npm run test:ui
 ```text
 index.html, css/, js/        Статический интерфейс и GitHub Pages
 ident-amocrm-ai.html        Сохранённый прежний отдельный прототип
-src/server.js               Запуск Node.js
+src/server.js               Штатный запуск Node.js
+src/server-bootstrap.js      Явный выбор legacy/tenant storage и bootstrap соединений
 src/app.js                  Маршруты, Telegram update handling и очередь ответов
 src/config.js               Настройки из окружения
 src/integrations/           Каналы сообщений, ИИ-провайдеры и HTTP-клиент

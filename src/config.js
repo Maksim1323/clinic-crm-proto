@@ -5,6 +5,8 @@ function readConfig(env, dataFile) {
   return {
     file: dataFile || env.DATA_FILE || '/tmp/clinic-crm-demo.json',
     databaseUrl: env.DATABASE_URL || '',
+    storageMode: String(env.CRM_STORAGE_MODE || '').trim().toLowerCase(),
+    tenantDatabaseName: typeof env.TENANT_DATABASE_NAME==='string'?env.TENANT_DATABASE_NAME:'',
     requireDatabase: !!env.RENDER,
     staffAccessMode: String(env.CRM_STAFF_ACCESS_MODE || 'legacy').trim().toLowerCase(),
     staffPasswordMode: String(env.CRM_STAFF_PASSWORD_MODE || 'legacy-vault').trim().toLowerCase(),
