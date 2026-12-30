@@ -13,6 +13,7 @@ function fixture(){
   async close(){closed++;},
   async transact(){throw Error('unscoped_tenant_transaction_forbidden');},
   async login(){return {status:401};},
+  async register(){return {status:400,error:'Укажите название клиники.'};},
   async transactByToken(token,fn){
    transactions++;if(token!==created.token)throw Error('unauthorized');
    const user=identity.resolve(state,token);if(!user)throw Error('unauthorized');
@@ -52,5 +53,5 @@ test('standard tenant bootstrap injects tenantStore and health/API use only the 
  assert.equal((await fetch(root+'/api/manual').then(r=>r.status)),401);
  const manual=await fetch(root+'/api/manual?tenant_id=client-value',{headers:{authorization:'Bearer '+f.token}}).then(r=>r.json());
  assert.equal(manual.user.id,Object.values(f.state.staffUsers)[0].id);assert.equal(manual.staff.length,1);assert.equal(f.counts().transactions,3);
- const status=await fetch(root+'/api/auth/status').then(r=>r.json());assert.equal(status.clinicNameRequired,true);assert.equal(status.configured,true);
+ const status=await fetch(root+'/api/auth/status').then(r=>r.json());assert.equal(status.clinicNameRequired,true);assert.equal(status.registrationAvailable,true);assert.equal(status.configured,true);
 });

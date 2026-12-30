@@ -67,11 +67,11 @@ function createServer(options={}) {
   if(testRestrictedRoles&&(config.requireDatabase||options.testStore||options.tenantStore||options.testOrganizations||(!testPostgresRoles&&(config.databaseUrl||!options.dataFile))||typeof options.fetch!=='function'))throw Error('restricted_roles_test_requires_disposable_file_and_fake_fetch');
   if(config.staffAccessMode==='restricted'&&(options.testStore||options.tenantStore||options.testOrganizations))throw Error('restricted_staff_mode_requires_single_store');
   const validStaffRole=role=>identity.ROLES.has(role)||(restrictedRolesEnabled&&role==='operator');
-  // Internal tenant adapter only: ordinary startup cannot select it yet. Keep
-  // every unscoped access forbidden even if the injected adapter has one.
+  // Tenant mode is selected only by the explicit runtime bootstrap. Keep every
+  // unscoped access forbidden even if the injected adapter has one.
   const tenantStore=options.tenantStore||null;
   if(tenantStore&&(options.testStore||options.testOrganizations||options.testBots||options.testSimulatedAutoReply||options.testSimulatedWebhook||legacyBotConfigurationPresent||config.telegramApiId||config.telegramApiHash||config.telegramSession))throw Error('unsafe_tenant_configuration');
-  if(tenantStore&&(!tenantStore.ready||typeof tenantStore.ready.then!=='function'||typeof tenantStore.check!=='function'||typeof tenantStore.login!=='function'||typeof tenantStore.transactByToken!=='function'||typeof tenantStore.close!=='function'))throw Error('invalid_tenant_store');
+  if(tenantStore&&(!tenantStore.ready||typeof tenantStore.ready.then!=='function'||typeof tenantStore.check!=='function'||typeof tenantStore.login!=='function'||typeof tenantStore.register!=='function'||typeof tenantStore.transactByToken!=='function'||typeof tenantStore.close!=='function'))throw Error('invalid_tenant_store');
   const store=tenantStore?{ready:tenantStore.ready,kind:tenantStore.kind,transact:async()=>{throw Error('unscoped_tenant_transaction_forbidden');},close:()=>tenantStore.close()}:options.testStore||openTransactionStore(config);
   const external=createExternalClient(callFetch);
   const externalSchedule=createExternalScheduleClient(options.externalScheduleDependencies||{});
@@ -446,12 +446,12 @@ function createServer(options={}) {
         if(result.status!==200)return fail(res,503,'Не удалось принять событие WhatsApp.');if(messages.length)schedule();return json(res,200,{ok:true});
       }
       if(!pathname.startsWith('/api/'))return fail(res,404,'Страница не найдена');
-      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations||tenantStore?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(testOrganizations&&testBots?{registrationAvailable:true}:{}),...(tenantStore?{clinicNameRequired:true}:{}),...(!testOrganizations&&!tenantStore?{legacyClinicName}:{}),...(simulatedWebhook?{testBotSettingsAvailable:true}:{})});}
-      if(tenantStore&&pathname==='/api/auth/register')return fail(res,503,'Регистрация клиник пока недоступна.');
-      // The endpoint exists only in the explicitly injected local test mode.
-      if(testOrganizations&&req.method==='POST'&&pathname==='/api/auth/register'){
-        if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток.');const result=await testOrganizations.register(await body(req));
-        return result.status===200?json(res,200,{user:result.user,token:result.token}):fail(res,result.status,result.error);
+      if(req.method==='GET'&&pathname==='/api/auth/status'){const configured=testOrganizations||tenantStore?true:await store.transact(s=>{identity.ensure(s);return Object.keys(s.staffUsers).length>0;});return json(res,200,{configured,...(tenantStore||testOrganizations&&testBots?{registrationAvailable:true}:{}),...(tenantStore?{clinicNameRequired:true}:{}),...(!testOrganizations&&!tenantStore?{legacyClinicName}:{}),...(simulatedWebhook?{testBotSettingsAvailable:true}:{})});}
+      if(req.method==='POST'&&pathname==='/api/auth/register'&&(tenantStore||testOrganizations)){
+        if(!limitBootstrap(req))return fail(res,429,'Слишком много попыток. Подождите минуту.');
+        const result=await (tenantStore||testOrganizations).register(await body(req));
+        if(result.status===200)return json(res,200,{user:result.user,token:result.token});
+        return fail(res,result.status,result.status===429?'Слишком много попыток. Подождите минуту.':result.error||'Не удалось создать клинику.');
       }
       if(req.method==='POST'&&pathname==='/api/auth/bootstrap'){
         if(testOrganizations||tenantStore)return fail(res,403,'Первоначальная настройка недоступна в этом режиме.');

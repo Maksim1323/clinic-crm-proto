@@ -18,7 +18,7 @@ This is an implementation inventory for `src/app.js`, `src/workflow/identity.js`
 | `GET /api/auth/status` | Public setup-status flags; no user, token, or clinic record. |
 | `POST /api/auth/login` | Public credential check with rate/failure handling; tenant login resolves organization by the server-side login index and verifies the clinic name under that organization. |
 | `POST /api/auth/bootstrap` | One-time single-clinic setup; requires `ADMIN_TOKEN`, valid credentials, and an empty account set. Disabled in tenant/experimental organization modes. |
-| `POST /api/auth/register` | Test-only injected organization registry. Normal tenant registration is explicitly disabled (503); not a production registration endpoint. |
+| `POST /api/auth/register` | Available only in explicit tenant mode or the injected local experiment. Creates the organization, first manager and hashed session/indexes atomically; the HTTP boundary applies a 10-per-minute per-process source-address limit. Legacy single-clinic mode has no registration endpoint. Tenant self-registration does not verify organization ownership, and the signup limit is not distributed across instances; this is not production approval. |
 | `POST /api/telegram/webhook/:testBotId` | Test-only bot route; requires the registered bot's webhook secret and transacts against the matched organization. |
 | `POST /api/telegram/webhook` | Only enabled by an explicitly injected test secret; legacy Bot API webhook is otherwise disabled. |
 | `POST /api/vk/callback` | Requires configured VK callback verification before processing. |
@@ -56,5 +56,6 @@ This is an implementation inventory for `src/app.js`, `src/workflow/identity.js`
 
 - `tests/api-authorization-inventory.test.cjs` exercises the protected route/method inventory with both a missing and invalid bearer token; it also checks that health and auth status remain public.
 - `tests/restricted-roles-api.test.cjs` exercises wrong-role denials, manager/operator route separation, operator task IDOR, and restricted DTOs.
-- `tests/tenant-api-boundary.test.cjs` uses two synthetic organizations, checks session-derived tenant scope, client-supplied `tenant_id`, foreign patient/conversation/staff/task IDs, session revocation, and scoped-mode rejection of global integration and shared-schedule APIs without outbound calls.
+- `tests/tenant-api-boundary.test.cjs` uses two synthetic organizations, checks session-derived tenant scope, client-supplied `tenant_id`, foreign patient/conversation/staff/task IDs, session revocation, scoped-mode rejection of global integration and shared-schedule APIs, tenant registration responses, and the process-local unauthenticated request limit without outbound calls.
+- `tests/tenant-store-registration.test.cjs` checks first-manager/session/index creation and rollback with a query double; `tests/clinic-login.test.cjs` checks the tenant login/registration form payloads. These do not demonstrate real PostgreSQL concurrency or abuse resistance.
 - These are synthetic application tests. They do not prove PostgreSQL production isolation, deployment configuration, or that the default legacy profile provides least-privilege personal ownership. Keep real patient data out of this prototype and review this inventory whenever routes or access policy change.

@@ -1,7 +1,7 @@
 'use strict';
-// Production-oriented tenant storage foundation. NOT wired into the HTTP server.
-// Initialization is explicit and refuses databases containing the legacy store.
-// No live database or webhook is changed just by importing this module.
+// Tenant storage used by the explicit tenant runtime. Schema initialization
+// remains an explicit operation; importing this module never runs DDL or changes
+// a database or webhook.
 const crypto=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
 const identity=require('../workflow/identity');
@@ -35,7 +35,7 @@ async function transaction(pool,fn){
 }
 // Explicit operation only. The default requires a separate empty DB. The
 // shared mode creates only crm_tenant next to the legacy schema; it does not
-// migrate old data or make the ordinary server tenant-aware.
+// migrate old data. Runtime startup never calls this initializer.
 async function initializeTenantSchema(pool,expectedDatabase,{sharedExistingDatabase=false}={}){
  if(typeof expectedDatabase!=='string'||!expectedDatabase||expectedDatabase.length>63||typeof sharedExistingDatabase!=='boolean')throw Error('tenant_database_confirmation_required');
  return transaction(pool,async c=>{
