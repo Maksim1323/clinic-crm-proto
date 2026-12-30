@@ -15,18 +15,25 @@ function fixtures(){
  let directCalls=0,networkCalls=0;const store={ready:Promise.resolve(),kind:'synthetic',async check(){},async close(){},async transact(){directCalls++;throw Error('unscoped');},async login(login,password,name){return login==='one'&&password==='pass'&&name==='Один'?{status:200,user:a.user,token:a.token}:{status:401};},async transactByToken(token,fn){const target=[a,b].find(x=>x.token===token);if(!target)throw Error('unauthorized');const next=structuredClone(target.state),user=identity.resolve(next,token);if(!user)throw Error('unauthorized');const result=fn(next,user);target.state=next;return result;}};
  return {a,b,aid,bid,store,directCalls:()=>directCalls,networkCalls:()=>networkCalls,fetch:async()=>{networkCalls++;throw Error('unexpected_network');}};
 }
-test('tenant API resolves scope from session and blocks global integrations',async()=>{
- const f=fixtures(),server=createServer({tenantStore:f.store,env:{STAFF_PASSWORD_VAULT_KEY:'a1'.repeat(32)},fetch:f.fetch});try{
+test('tenant API resolves scope from session and blocks shared global resources',async()=>{
+ const f=fixtures();let scheduleCalls=0;const server=createServer({tenantStore:f.store,env:{STAFF_PASSWORD_VAULT_KEY:'a1'.repeat(32),INTEGRATION_SECRETS_KEY:'b2'.repeat(32)},fetch:f.fetch,externalScheduleDependencies:{fetch:async()=>{scheduleCalls++;throw Error('unexpected_external_schedule_call');}}});try{
  assert.equal((await request(server,'/health')).status,200);const status=await request(server,'/api/auth/status');assert.equal(status.data.clinicNameRequired,true);assert(!status.data.registrationAvailable);
  assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass'})).status,400);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'wrong'})).status,401);assert.equal((await request(server,'/api/auth/login','POST',{login:'one',password:'pass',clinicName:'Один'})).status,200);
+ const channels=await request(server,'/api/channels','GET',null,f.a.token);assert.equal(channels.status,200);assert.equal(channels.data.aiAutoReplyEnabled,false);assert(channels.data.items.every(item=>!item.configured&&!item.enabled));
+ for(const token of [f.a.token,f.b.token]){
+  assert.equal((await request(server,'/api/manage/integrations','GET',null,token)).status,503);
+  assert.equal((await request(server,'/api/manage/integrations','PUT',{expectedVersion:0,settings:{}},token)).status,503);
+  for(const [url,method,data] of [['/api/external-schedule','GET'],['/api/external-schedule/catalog','GET'],['/api/manage/external-schedule','POST',{}],['/api/manage/external-schedule/demo-visit-1','PUT',{}],['/api/manage/external-schedule/demo-visit-1','DELETE']])assert.equal((await request(server,url,method,data,token)).status,503,method+' '+url);
+ }
+ assert.equal(scheduleCalls,0,'shared demo schedule never receives tenant requests');assert.equal(f.a.state.integrationSettingsCipher,undefined);assert.equal(f.b.state.integrationSettingsCipher,undefined);
  assert.equal((await request(server,'/api/auth/register','POST',{})).status,503);assert.equal((await request(server,'/api/auth/bootstrap','POST',{})).status,403);assert.equal((await request(server,'/api/telegram/webhook','POST',{})).status,503);assert.equal((await request(server,'/api/setup-webhook','POST',{},f.a.token)).status,503);
  assert.equal((await request(server,'/api/manual')).status,401);
- const one=await request(server,'/api/manual?clinic_id=other','GET',null,f.a.token),two=await request(server,'/api/manual?clinic_id=other','GET',null,f.b.token);assert.deepEqual(one.data.patients.map(x=>x.id),[f.aid]);assert.deepEqual(two.data.patients.map(x=>x.id),[f.bid]);
- assert.equal((await request(server,'/api/manual/patients/'+f.bid,'PUT',{clinic_id:'other',expectedVersion:1,record:{name:'Попытка',phone:'123',stageNum:1,history:[]}},f.a.token)).status,409);
- assert.equal((await request(server,'/api/telegram/conversations/99','GET',null,f.a.token)).status,404);
+ const one=await request(server,'/api/manual?tenant_id=other','GET',null,f.a.token),two=await request(server,'/api/manual?tenant_id=other','GET',null,f.b.token);assert.deepEqual(one.data.patients.map(x=>x.id),[f.aid]);assert.deepEqual(two.data.patients.map(x=>x.id),[f.bid]);
+ assert.equal((await request(server,'/api/manual/patients/'+f.bid,'PUT',{tenant_id:'other',expectedVersion:1,record:{name:'Попытка',phone:'123',stageNum:1,history:[]}},f.a.token)).status,409);assert.equal(f.b.state.manualPatients[f.bid].name,'Клиника Два');
+ assert.equal((await request(server,'/api/telegram/conversations/99?tenant_id=other','GET',null,f.a.token)).status,404);
  assert.equal((await request(server,'/api/telegram/conversations/42','GET',null,f.a.token)).data.messages[0].text,'Сообщение Один');assert.equal((await request(server,'/api/telegram/conversations/42','GET',null,f.b.token)).data.messages[0].text,'Сообщение Два');
  assert.deepEqual((await request(server,'/api/staff','GET',null,f.a.token)).data.map(x=>x.name),['Клиника Один']);
- assert.equal((await request(server,'/api/manage/staff/'+f.b.user.id,'POST',{active:false},f.a.token)).status,404);assert.equal(f.b.state.staffUsers[f.b.user.id].active,true);
+ assert.equal((await request(server,'/api/manage/staff/'+f.b.user.id,'POST',{tenant_id:'other',active:false},f.a.token)).status,404);assert.equal(f.b.state.staffUsers[f.b.user.id].active,true);
  const audit=await request(server,'/api/manage/audit','GET',null,f.a.token);assert(!JSON.stringify(audit.data).includes('Клиника Два'));
  const search=await request(server,'/api/patients/search?q='+encodeURIComponent('Клиника Два'),'GET',null,f.a.token);assert.deepEqual(search.data.items,[]);
  const taskId='t_'+'c'.repeat(32),foreignTask=await request(server,'/api/manual/tasks/'+taskId,'PUT',{expectedVersion:null,record:{title:'Test',patientId:f.bid}},f.a.token);assert.equal(foreignTask.status,400);

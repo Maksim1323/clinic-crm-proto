@@ -106,6 +106,7 @@ function createServer(options={}) {
   installProviderSet(activeIntegrationSettings);
   let integrationsChanging=false,pollingDone=Promise.resolve();
   function channelCredentialsConfigured(channel){
+    if(tenantStore)return false;
     if(testOrganizations)return channel==='telegram'&&testSimulatedAuto;
     return channel==='telegram'?!!telegramUser?.configured:channel==='vk'?!!vk?.configured:channel==='whatsapp'?!!whatsapp?.configured:channel==='gmail'?!!gmail?.configured:channel==='mailru'?!!mailru?.configured:false;
   }
@@ -479,6 +480,10 @@ function createServer(options={}) {
         ?scoped.transactByToken(token,(s,u)=>authorized(s,u,fn)).catch(e=>{if(e.message==='unauthorized')throw deny(401,'Сессия закончилась. Войдите снова.');throw e;})
         :store.transact(s=>{const u=identity.resolve(s,token);if(!u)throw deny(401,'Сессия закончилась. Войдите снова.');return authorized(s,u,fn);});
       await tx(()=>null);
+      // These adapters are process-global, not organization-scoped. Fail closed
+      // until tenant-specific integration settings and schedule ownership exist.
+      if(scoped&&pathname==='/api/manage/integrations')return fail(res,503,'Настройка интеграций пока недоступна в многоклиническом режиме.');
+      if(scoped&&(pathname==='/api/external-schedule'||pathname.startsWith('/api/external-schedule/')||pathname==='/api/manage/external-schedule'||pathname.startsWith('/api/manage/external-schedule/')))return fail(res,503,'Общее демо-расписание недоступно в многоклиническом режиме.');
       if(req.method==='GET'&&pathname==='/api/auth/me')return json(res,200,await tx((s,u)=>publicSession(identity.publicUser(u))));
       if(req.method==='GET'&&pathname==='/api/manage/integrations'){
         const result=await tx((state,user)=>user.role==='manager'?response(200,{current:integrationSettings.publicSettings(activeIntegrationSettings,{encryptionReady:!!integrationSecretsKey,source:integrationSource})}):error(403,'Только управляющий может настраивать интеграции.'));
@@ -505,7 +510,7 @@ function createServer(options={}) {
         return json(res,200,{current:integrationSettings.publicSettings(activeIntegrationSettings,{encryptionReady:true,source:integrationSource})});
       }
       if(req.method==='GET'&&pathname==='/api/channels'){
-        const result=await tx(state=>({aiAutoReplyEnabled:autoEnabled,items:[['telegram','Telegram'],['vk','VK'],['gmail','Gmail'],['mailru','Mail.ru'],['whatsapp','WhatsApp']].map(([id,label])=>({id,label,configured:channelCredentialsConfigured(id),enabled:channelConfigured(id),...(id==='telegram'?{transport:telegramUser.configured?'user-account':'none'}:{}),health:state.channelHealth?.[id]?.state||'unknown',lastCheckedAt:state.channelHealth?.[id]?.checkedAt||null}))}));return json(res,200,result);
+        const result=await tx(state=>({aiAutoReplyEnabled:tenantStore?false:autoEnabled,items:[['telegram','Telegram'],['vk','VK'],['gmail','Gmail'],['mailru','Mail.ru'],['whatsapp','WhatsApp']].map(([id,label])=>({id,label,configured:channelCredentialsConfigured(id),enabled:channelConfigured(id),...(id==='telegram'?{transport:telegramUser.configured?'user-account':'none'}:{}),health:state.channelHealth?.[id]?.state||'unknown',lastCheckedAt:state.channelHealth?.[id]?.checkedAt||null}))}));return json(res,200,result);
       }
       if(req.method==='POST'&&pathname==='/api/auth/logout'){await tx((s,u)=>{delete s.staffSessions[identity.hash(token)];identity.audit(s,u,'logout','auth','');});return json(res,200,{ok:true});}
       // Local test registry only; it verifies synthetic bot identities and does
