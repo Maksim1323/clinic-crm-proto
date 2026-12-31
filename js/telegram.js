@@ -19,10 +19,10 @@
     const version = sessionVersion, token = adminToken;
     let response;
     try {
-      response=await fetch(url,{method,headers:{'Authorization':'Bearer '+token,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{}),cache:'no-store'});
-    } catch (_) { if(version!==sessionVersion)throw new Error('session_changed');throw new Error('Сервер недоступен. Откройте адрес Web Service на Render.'); }
+      response=await fetch(window.crmApiUrl(url),{method,headers:{'Authorization':'Bearer '+token,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{}),cache:'no-store'});
+    } catch (_) { if(version!==sessionVersion)throw new Error('session_changed');throw new Error('Сервер недоступен. Проверьте js/config.js, HTTPS, CORS allowlist Backend и его доступность.'); }
     if(version!==sessionVersion)throw new Error('session_changed');
-    let data; try{data=await response.json();}catch(_){throw new Error('API не найден. Откройте адрес Web Service на Render, а не GitHub Pages.');}
+    let data; try{data=await response.json();}catch(_){throw new Error('API не найден. Проверьте адрес Backend в js/config.js: он должен отличаться от адреса Pages при раздельном размещении.');}
     if(version!==sessionVersion)throw new Error('session_changed');
     if(!response.ok) {
       if(response.status===401){adminToken='';if(!isLoggingIn){window.tgLogout();el('crm-login-error').textContent='Сессия завершена. Войдите снова.';}}
@@ -38,7 +38,13 @@
   window.crmUpdateUser=function(user){if(!user)return;const old=window.crmUser;if(old?.id===user.id && (old.cardDisplay?.revision||0)>(user.cardDisplay?.revision||0))user={...user,cardDisplay:old.cardDisplay};window.crmSetUser(old?.id===user.id&&old.restrictedMode?{...user,restrictedMode:true}:user);};
   window.crmCardFieldVisible=function(key,reference,visibility,defaultVisible){const u=window.crmUser;if(!u||u.role==='administrator'&&['plan','bonuses'].includes(key))return false;const personal=u.cardDisplay?.overrides?.[reference]?.[key],global=u.cardDisplay?.defaults?.[key];if(typeof personal==='boolean')return personal;if(typeof global==='boolean')return global;return window.crmFieldAllowed(key)&&(typeof visibility?.[key]==='boolean'?visibility[key]:defaultVisible);};
   window.crmFillStaff=function(select,selected=''){select.replaceChildren(new Option('Не назначен',''));const eligible=window.crmStaff.filter(u=>u.active&&(!window.crmUser?.restrictedMode||u.role!=='manager'));eligible.forEach(u=>select.add(new Option(u.name,u.id)));if(selected&&!eligible.some(u=>u.id===selected))select.add(new Option('Недоступный сотрудник',selected));select.value=selected;};
-  async function authPost(url,data){const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}),value=await r.json();if(!r.ok)throw Error(value.error||'Ошибка входа');return value;}
+  async function authPost(url,data){
+    let response;
+    try{response=await fetch(window.crmApiUrl(url),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});}
+    catch(_){throw Error('Сервер недоступен. Проверьте js/config.js, HTTPS, CORS allowlist Backend и его доступность.');}
+    let value;try{value=await response.json();}catch(_){throw Error('API не найден. Проверьте адрес Backend в js/config.js.');}
+    if(!response.ok)throw Error(value.error||'Ошибка входа');return value;
+  }
   let needsBootstrap=false,canRegister=false,registering=false,legacyClinicName='',clinicNameRequired=false;
   function renderLoginMode(){
     const registration=canRegister&&!needsBootstrap&&registering;
@@ -48,7 +54,7 @@
     el('login-hint').textContent=needsBootstrap?'Один раз укажите ADMIN_TOKEN и создайте личный логин и пароль (от 8 символов).':registration?'Создайте клинику и учётную запись управляющего.':'Войдите под личной учётной записью.';
     el('crm-login-submit').textContent=needsBootstrap||registration?'Создать и войти':'Войти';el('crm-login-password').autocomplete=registration||needsBootstrap?'new-password':'current-password';
   }
-  async function setupLogin(){try{const r=await fetch('/api/auth/status'),v=await r.json();needsBootstrap=!v.configured;canRegister=v.registrationAvailable===true;clinicNameRequired=v.clinicNameRequired===true;legacyClinicName=typeof v.legacyClinicName==='string'?v.legacyClinicName:'';if(legacyClinicName&&!el('crm-login-clinic').value)el('crm-login-clinic').value=legacyClinicName;if(!canRegister)registering=false;renderLoginMode();}catch(_){el('crm-login-error').textContent='Сервер недоступен.';}}
+  async function setupLogin(){try{const r=await fetch(window.crmApiUrl('/api/auth/status')),v=await r.json();needsBootstrap=!v.configured;canRegister=v.registrationAvailable===true;clinicNameRequired=v.clinicNameRequired===true;legacyClinicName=typeof v.legacyClinicName==='string'?v.legacyClinicName:'';if(legacyClinicName&&!el('crm-login-clinic').value)el('crm-login-clinic').value=legacyClinicName;if(!canRegister)registering=false;renderLoginMode();}catch(_){el('crm-login-error').textContent='Backend недоступен. Проверьте js/config.js, HTTPS и CORS-настройки.';}}
   window.crmToggleRegistration=function(){if(!canRegister||needsBootstrap||isLoggingIn)return;registering=!registering;el('crm-login-password').value='';el('crm-login-error').textContent='';renderLoginMode();};
   window.crmSetUser=function(user){window.crmUser=user;document.querySelector('.user-name').textContent=user?.name||'CRM';document.querySelector('.user-role').textContent=({administrator:'Администратор',curator:'Куратор',manager:'Управляющий'})[user?.role]||'';el('crm-user-avatar').textContent=Array.from((user?.name||'').trim())[0]?.toLocaleUpperCase('ru-RU')||'?';el('crm-user-toggle').hidden=!user;el('crm-session-btn').style.display=user?'none':'';if(!user){closeUserMenu();newStaffCredentials.clear();}el('crm-assistant-btn').style.display=user?'':'none';el('crm-staff-btn').style.display=user?.role==='manager'?'':'none';el('crm-ai-btn').style.display=user?.role==='manager'?'':'none';el('crm-integrations-btn').style.display=user?.role==='manager'?'':'none';if(!user)window.crmIntegrationsReset?.();document.querySelectorAll('#pf-plan,#pf-bonuses,#tg-pf-plan,#tg-pf-bonuses').forEach(e=>e.closest('.form-field').style.display=user?.role==='administrator'?'none':'');};
 
@@ -109,14 +115,14 @@
       else {await refreshChannelStatus();if(version!==sessionVersion)return;const data=await api('/api/telegram/conversations');if(version!==sessionVersion)return;await window.crmRefreshManual();if(version!==sessionVersion)return;status('');showInbox(data.items);window.crmUiState?.startFresh();if(!poller)poller=setInterval(()=>{if(adminToken){tgRefresh(true);refreshChannelStatus();window.crmRefreshManual().catch(()=>{});}},10000);}
       if(!writeSession(adminToken))toast('Браузер не разрешает сохранить вход для обновления страницы.');el('tg-login-modal').classList.remove('open');
     } catch(e) {
-      if(version===sessionVersion){window.crmRestricted?.stop();if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});adminToken='';writeSession('');window.crmSetUser(null);window.crmClearManual();el('crm-login-error').textContent=e.message;setupLogin();}
+      if(version===sessionVersion){window.crmRestricted?.stop();if(adminToken)try{fetch(window.crmApiUrl('/api/auth/logout'),{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});}catch(_){}adminToken='';writeSession('');window.crmSetUser(null);window.crmClearManual();el('crm-login-error').textContent=e.message;setupLogin();}
     } finally {if(version===sessionVersion){isLoggingIn=false;el('crm-login-submit').disabled=false;}}
   };
   window.tgShowDemo = function(){
     currentChat=null;patientLoaded=false;selectedPatientReference='';selectedChannel='telegram';++patientRevision;++loadSequence;selectedChatName='';resetSummary();window.tgClosePatient();window.tgClosePatientView();el('tg-linked-tasks').replaceChildren();el('tg-possible-duplicates').replaceChildren();renderTgPatient(null);el('demo-patient-col').style.display='none';el('comms-empty').style.display='';el('tg-patient-col').style.display='none';updateButtons();
   };
   window.tgLogout = function(){
-    window.crmRestricted?.stop();if(adminToken)fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});++sessionVersion;adminToken='';writeSession('');window.crmUiState?.clear();staffPending=null;isLoggingIn=false;el('crm-login-submit').disabled=false;window.crmSetUser(null);window.crmAiReset?.();window.crmAssistantReset?.();window.crmCloseStaff?.();window.crmStaff=[];window.crmClearManual();window.tgShowDemo();el('tg-input').value='';el('tg-messages').replaceChildren();
+    window.crmRestricted?.stop();if(adminToken)try{fetch(window.crmApiUrl('/api/auth/logout'),{method:'POST',headers:{Authorization:'Bearer '+adminToken}}).catch(()=>{});}catch(_){}++sessionVersion;adminToken='';writeSession('');window.crmUiState?.clear();staffPending=null;isLoggingIn=false;el('crm-login-submit').disabled=false;window.crmSetUser(null);window.crmAiReset?.();window.crmAssistantReset?.();window.crmCloseStaff?.();window.crmStaff=[];window.crmClearManual();window.tgShowDemo();el('tg-input').value='';el('tg-messages').replaceChildren();
     telegramItems=[];el('tg-chat-name').textContent='Выберите диалог';el('tg-alert-count').style.display='none';
     el('tg-handoff-status').textContent='Выберите чат';el('tg-handoff-reason').textContent='';el('tg-handoff-summary').textContent='';
     el('tg-take').style.display='none';el('tg-resume').style.display='none';el('crm-session-btn').textContent='Войти';

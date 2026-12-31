@@ -8,6 +8,7 @@
     "test": "node scripts/test-suites.cjs full",
     "test:unit": "node scripts/test-suites.cjs unit",
     "check:syntax": "node scripts/check-syntax.cjs",
+    "check:pages": "node scripts/check-cloudflare-pages.cjs",
     "test:providers": "node scripts/test-suites.cjs providers",
     "test:integration": "node scripts/test-suites.cjs integration",
     "test:api": "node --test tests/server.test.cjs",

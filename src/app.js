@@ -41,6 +41,9 @@ function createServer(options={}) {
   const env=options.env||process.env, callFetch=options.fetch||global.fetch;
   const observability=options.observability||createObservability({env,writeLog:options.observabilityLogger});
   const config=readConfig(env,options.dataFile),{admin}=config;
+  const corsAllowedOrigins=new Set(config.corsAllowedOrigins);
+  const corsAllowedMethods=new Set(['GET','POST','PUT','DELETE']);
+  const corsAllowedHeaders=new Set(['authorization','content-type']);
   const environmentConfig={...config};
   const integrationSecretsKey=integrationSettings.keyFromEnv(env.INTEGRATION_SECRETS_KEY);
   // Never let process-wide provider credentials become tenant runtime state.
@@ -440,7 +443,7 @@ function createServer(options={}) {
   });
   const workerTimers=tenantStore?[]:[setInterval(schedule,2000),setInterval(pollChannels,config.channelPollIntervalMs),setInterval(()=>{if(channelConfigured('telegram')&&telegramUser?.needsStart())startTelegramAccount();},config.channelPollIntervalMs)];workerTimers.forEach(timer=>timer.unref());
   const telegramBootPromise=integrationInitPromise.then(async()=>{schedule();const poll=pollChannels().catch(()=>{}),telegramStart=startTelegramAccount();await Promise.all([poll,telegramStart]);return telegramStart;}).catch(()=>({ok:false}));
-  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/integration-settings-ui.js':['js/integration-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8'],'/js/external-schedule-ui.js':['js/external-schedule-ui.js','text/javascript; charset=utf-8'],'/js/ui-events.js':['js/ui-events.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
+  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/config.js':['js/config.js','text/javascript; charset=utf-8'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/integration-settings-ui.js':['js/integration-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8'],'/js/external-schedule-ui.js':['js/external-schedule-ui.js','text/javascript; charset=utf-8'],'/js/ui-events.js':['js/ui-events.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
   const server=http.createServer((req,res)=>observability.runWithCorrelationId(req.headers['x-request-id'],async()=>{
     const startedAt=process.hrtime.bigint();let pathname='/';try{pathname=new URL(req.url,'http://localhost').pathname;}catch(_){}
     const route=classifyRequestRoute(pathname),correlationId=observability.currentCorrelationId();let responseRecorded=false;
@@ -448,6 +451,16 @@ function createServer(options={}) {
     const recordResponse=status=>{if(responseRecorded)return;responseRecorded=true;observability.recordApiRequest({method:req.method,route,status,durationMs:Number(process.hrtime.bigint()-startedAt)/1e6});};
     if(typeof res.once==='function'){res.once('finish',()=>recordResponse(res.statusCode));res.once('close',()=>{if(!res.writableFinished)recordResponse(499);});}
     else{let responseStatus=200;const originalWriteHead=res.writeHead?.bind(res),originalEnd=res.end?.bind(res);if(originalWriteHead)res.writeHead=(status,...args)=>{responseStatus=status;return originalWriteHead(status,...args);};if(originalEnd)res.end=(...args)=>{recordResponse(responseStatus);return originalEnd(...args);};}
+    const requestOrigin=typeof req.headers.origin==='string'?req.headers.origin:'';
+    const allowedOrigin=requestOrigin&&corsAllowedOrigins.has(requestOrigin)?requestOrigin:'';
+    if(allowedOrigin){res.setHeader('Access-Control-Allow-Origin',allowedOrigin);res.setHeader('Vary','Origin');}
+    if(req.method==='OPTIONS'){
+      const requestedMethod=String(req.headers['access-control-request-method']||'').toUpperCase();
+      const requestedHeaders=String(req.headers['access-control-request-headers']||'').split(',').map(header=>header.trim().toLowerCase()).filter(Boolean);
+      if(!allowedOrigin||!corsAllowedMethods.has(requestedMethod)||requestedHeaders.some(header=>!corsAllowedHeaders.has(header)))return fail(res,403,'Недопустимый CORS-запрос.');
+      res.writeHead(204,{'cache-control':'no-store','x-content-type-options':'nosniff','access-control-allow-methods':'GET, POST, PUT, DELETE, OPTIONS','access-control-allow-headers':'Authorization, Content-Type','access-control-max-age':'600'});
+      return res.end();
+    }
     const checkStorage=async()=>{if(tenantStore)await tenantStore.check();else await store.transact(()=>null);};
     const runtimeStatus={status:'ok',mode:tenantStore?'tenant':'single-clinic',storage:store.kind};
     try{

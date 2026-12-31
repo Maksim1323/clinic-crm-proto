@@ -328,7 +328,7 @@
       padding: 10px; border-radius: 12px; cursor: pointer;
     }
     .call-row:hover { background: #f8fafc; }
-  
+
     /* Patient card modal form */
     .modal.wide { max-width: 560px; max-height: 90vh; overflow-y: auto; }
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -357,7 +357,7 @@
       color: #475569;
     }
     .btn-edit-card:hover { background: #f8fafc; border-color: #cbd5e1; }
-  
+
     /* Patient profile card (design match) */
     .profile-card {
       background: #fff;
@@ -562,7 +562,7 @@
       background: #f0fdfa; border-color: #99f6e4; color: #0f766e; font-weight: 600;
     }
     .process-strip .arrow { color: #cbd5e1; }
-  
+
     .action-bar {
       display: flex; flex-wrap: wrap; gap: 6px;
       padding: 10px 12px 0;
@@ -584,7 +584,7 @@
       border-color: #fecdd3; color: #be123c; background: #fff1f2;
     }
     .composer { border-top: none; }
-  
+
     .tasks-view { flex-direction: column !important; gap: 12px; width: 100%; }
     .tasks-filters { display: flex; gap: 8px; flex-wrap: wrap; }
     .tasks-list {
@@ -616,7 +616,7 @@
     }
     .tasks-stat .n { font-size: 20px; font-weight: 700; color: #0f172a; }
     .tasks-stat .l { font-size: 11px; color: #94a3b8; margin-top: 2px; }
-  
+
     .kanban-col.drag-over {
       outline: 2px dashed #14b8a6;
       outline-offset: -2px;
@@ -637,7 +637,7 @@
     }
     .kanban-card .move-btns button:hover { background: #f0fdfa; border-color: #99f6e4; color: #0f766e; }
     .kanban-card .move-btns button:disabled { opacity: 0.35; cursor: default; }
-  
+
     /* Cards in the administrator journey modal. */
     .tpl-item {
       border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px;

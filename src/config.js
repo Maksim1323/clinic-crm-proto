@@ -5,9 +5,26 @@ function boundedInteger(value,min,max,fallback){
   if(!/^(?:0|[1-9][0-9]*)$/.test(String(value||'')))return fallback;
   const parsed=Number(value);return Number.isSafeInteger(parsed)&&parsed>=min&&parsed<=max?parsed:fallback;
 }
+function readCorsAllowedOrigins(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return [];
+  const entries = raw.split(',').map(entry => entry.trim());
+  if (entries.some(entry => !entry)) throw Error('invalid_crm_cors_allowed_origins');
+  const origins = entries.map(entry => {
+    let url;
+    try { url = new URL(entry); } catch (_) { throw Error('invalid_crm_cors_allowed_origins'); }
+    if (entry.includes('*') || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash || url.origin !== entry) {
+      throw Error('invalid_crm_cors_allowed_origins');
+    }
+    return url.origin;
+  });
+  return [...new Set(origins)];
+}
+
 function readConfig(env, dataFile) {
   return {
     file: dataFile || env.DATA_FILE || '/tmp/clinic-crm-demo.json',
+    corsAllowedOrigins: readCorsAllowedOrigins(env.CRM_CORS_ALLOWED_ORIGINS),
     databaseUrl: env.DATABASE_URL || '',
     storageMode: String(env.CRM_STORAGE_MODE || '').trim().toLowerCase(),
     tenantDatabaseName: typeof env.TENANT_DATABASE_NAME==='string'?env.TENANT_DATABASE_NAME:'',
@@ -51,4 +68,4 @@ function readConfig(env, dataFile) {
     autoEnabled: true
   };
 }
-module.exports = { readConfig };
+module.exports = { readConfig, readCorsAllowedOrigins };
