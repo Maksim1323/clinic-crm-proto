@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (syntax, unit/provider tests, dependency audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '22.22.3'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Check JavaScript syntax
+        run: npm run check:syntax
+
+      - name: Check static Frontend package and CSP
+        run: npm run check:pages
+
+      - name: Run unit tests
+        run: npm run test:unit
+
+      - name: Run provider and MTProto contract tests
+        run: npm run test:providers
+
+      - name: Report full dependency audit
+        run: npm audit
+        continue-on-error: true
+
+      - name: Enforce production dependency audit (high/critical)
+        run: npm audit --omit=dev --audit-level=high

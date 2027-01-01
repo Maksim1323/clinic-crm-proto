@@ -1,6 +1,12 @@
 node_modules/
+/apps/web/dist/
 .env
 .env.*
 !.env.example
 *.log
 clinic-crm-demo.json
+
+# Зашифрованные архивы и локальные ключи не должны попадать в Git.
+*.crmbak
+*.backup-key
+backups/

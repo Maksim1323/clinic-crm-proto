@@ -1,8 +1,35 @@
 {
   "name": "clinic-crm-proto",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Демонстрационный CRM: Telegram и Gemini с эскалацией сотруднику",
-  "scripts": {"start":"node server.js", "test":"node --test test-server.cjs"},
-  "engines": {"node": ">=20"}
+  "description": "Прототип CRM с многоканальным inbox и ответами сотрудников",
+  "workspaces": [
+    "apps/api"
+  ],
+  "scripts": {
+    "start": "npm run start --workspace @clinic-crm/api",
+    "dev:web": "node scripts/dev-web.cjs",
+    "build:web": "node scripts/build-pages.cjs",
+    "test": "node scripts/test-suites.cjs full",
+    "test:unit": "node scripts/test-suites.cjs unit",
+    "check:syntax": "node scripts/check-syntax.cjs",
+    "check:pages": "node scripts/check-cloudflare-pages.cjs",
+    "test:providers": "node scripts/test-suites.cjs providers",
+    "test:integration": "node scripts/test-suites.cjs integration",
+    "test:database": "node scripts/test-suites.cjs database",
+    "test:api": "node --test tests/server.test.cjs",
+    "check:storage": "node scripts/check-storage.js",
+    "db:check": "node scripts/database-operator.js check",
+    "db:preview": "node scripts/database-operator.js preview",
+    "db:bootstrap": "node scripts/database-operator.js bootstrap",
+    "db:migrate": "node scripts/database-operator.js migrate",
+    "test:ui": "node --test tests/journey.test.cjs",
+    "telegram:session": "node scripts/telegram-session.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
 }
