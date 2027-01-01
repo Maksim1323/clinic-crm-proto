@@ -16,8 +16,13 @@
     "check:pages": "node scripts/check-cloudflare-pages.cjs",
     "test:providers": "node scripts/test-suites.cjs providers",
     "test:integration": "node scripts/test-suites.cjs integration",
+    "test:database": "node scripts/test-suites.cjs database",
     "test:api": "node --test tests/server.test.cjs",
     "check:storage": "node scripts/check-storage.js",
+    "db:check": "node scripts/database-operator.js check",
+    "db:preview": "node scripts/database-operator.js preview",
+    "db:bootstrap": "node scripts/database-operator.js bootstrap",
+    "db:migrate": "node scripts/database-operator.js migrate",
     "test:ui": "node --test tests/journey.test.cjs",
     "telegram:session": "node scripts/telegram-session.cjs"
   },

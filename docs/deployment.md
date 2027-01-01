@@ -53,22 +53,24 @@ Configure the Render Web Service against the repository root (not `apps/web`):
 
 Render installs the API workspace dependencies from the root lockfile and starts `apps/api/src/server.js`. The server binds to `0.0.0.0` and its `PORT`. It does not need or read Frontend files. Configure `CRM_STORAGE_MODE=tenant`, `DATABASE_URL`, the exact `TENANT_DATABASE_NAME`, and `CRM_CORS_ALLOWED_ORIGINS` only in Render's environment after the database and origin are approved. Never put connection strings or integration keys in the Pages app or repository.
 
-The API currently rejects `legacy` on Render/production and does not fall back between modes. The tenant bootstrap currently expects an already-existing `public.clinic_state` and a prepared `crm_tenant` schema in that same database. It performs read-only schema checks at startup; it does not create tables or migrate data. A new/empty Aiven database is therefore **not ready merely because its URL is set**. Do not run the explicit schema-preparation or tenant-migration scripts, point them at production, or switch an existing service as part of this repository reorganization. No Aiven database was created, connected, inspected, migrated or modified here.
+The API rejects `legacy` on Render/production and never falls back between modes. Tenant startup performs read-only PostgreSQL 18.7+ schema, migration-history, sentinel-row and connection checks; it does not create tables or migrate data. A new/empty Aiven database is not ready merely because its URL is set. The new, explicitly confirmed operator commands prepare an empty database (`npm run db:bootstrap`) or apply supported migrations to an existing `clinic_state` database (`npm run db:migrate`); neither is run by `npm start` or a Render deploy. Follow the [PostgreSQL/Aiven and Render first-deployment runbook](postgres-first-deployment.md), including its backup and staging gates. Aiven/Render were not connected or changed here, and no production bootstrap was run.
 
 ## PostgreSQL and migration boundaries
 
 Aiven is the requested independent PostgreSQL provider. Its connection URL is supplied to Render as the secret `DATABASE_URL`; `TENANT_DATABASE_NAME` must exactly match the database name parsed from that URL. TLS/connection requirements must be verified against the actual Aiven service before use. No Aiven host, database, credentials, CA bundle or secret is invented or committed here.
 
-Schema work is intentionally not consolidated or duplicated during this refactor:
+The existing schema paths remain distinct; the operator orchestrates them without introducing a generic migration framework or duplicating domain DDL:
 
 - `apps/api/src/storage/transaction-store.js` initializes the legacy `clinic_state` row and invokes the relational mirror path.
 - `apps/api/src/storage/relational-state.js` creates/maintains the `crm_v2` tables and compatibility mirror.
 - `apps/api/src/storage/schema-migrations.js` applies the checksummed `crm_v2.schema_migrations` registry; the checked-in JavaScript migration is under `apps/api/src/storage/migrations/`.
-- `apps/api/src/storage/tenant-store.js` owns a separate `crm_tenant` schema initializer, called only by explicit preparation scripts.
-- `apps/api/src/storage/tenant-connection.js` checks the tenant schema at runtime without DDL.
-- `apps/api/src/storage/tenant-migration.js` and its operator scripts perform a separate guarded rehearsal/cutover workflow.
+- `apps/api/src/storage/tenant-store.js` delegates its existing `crm_tenant` DDL to a checksummed schema manifest; explicit preparation/bootstrap/migrate operations are the only writers.
+- `apps/api/src/storage/tenant-connection.js` runs the aggregate read-only PostgreSQL/CRM/migration/tenant verification at startup and connection readiness.
+- `apps/api/src/storage/schema-audit.js` and `schema-readiness.js` validate actual columns, generated columns, indexes, constraints, ledger checksums and legacy mirror data without repairing them.
+- `scripts/database-operator.js` exposes separate `db:check`, `db:preview`, `db:bootstrap` and `db:migrate` commands. None is invoked by Render or `npm start`.
+- `apps/api/src/storage/tenant-migration.js` and its operator scripts remain a separate guarded data rehearsal/cutover workflow.
 
-These are existing, distinct paths, not one interchangeable migration system. File moves preserved migration contents and checksums; no SQL migration, new startup DDL, data conversion, or compatibility rewrite was added. Before connecting an Aiven database, an independently reviewed preparation/cutover and backup plan is still required.
+The bootstrap reuses the existing `transaction-store`, `relational-state`, `schema-migrations`, and tenant table definitions in a single transaction; it adds no domain tables or automatic startup DDL. `crm_v2.schema_migrations` and the new `crm_tenant.schema_migrations` keep ordered checksummed histories. Bootstrap is strictly for an empty PostgreSQL 18.7+ database and fails closed on unrelated objects; migrate requires an existing `clinic_state` and preserves it. Neither command copies legacy state into tenant organizations. A real isolated PostgreSQL 18.7 bootstrap/API/readiness acceptance suite now exists and passed locally; production/staging backup and cutover approval remain separate. Read [the first-deployment runbook](postgres-first-deployment.md) before any Aiven or Render change.
 
 ## Local development
 
@@ -86,4 +88,4 @@ Open `http://localhost:4173`. The browser sends relative `/api/*` requests to th
 
 ## Not performed / remaining gates
 
-No deployment, GitHub Pages/Cloudflare project setup, Render setting change, production/staging access, Aiven connection, schema preparation, real database test, or paid resource creation was performed. The current tenant implementation still lacks real-PostgreSQL acceptance and the abuse/rate-limit review documented in the tenant runbooks; it is not a production approval or permission to use patient data.
+No deployment, Cloudflare project setup, Render setting change, production/staging access, Aiven connection, production schema preparation or paid resource creation was performed. The bootstrap/API/readiness suite was run against an isolated temporary PostgreSQL 18.7 cluster with synthetic data; this is not a staging restore drill, production migration approval, abuse/rate-limit review or permission to use patient data.

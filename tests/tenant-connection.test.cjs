@@ -1,22 +1,42 @@
 'use strict';
-// Startup checks use a query double. This does not test the PostgreSQL catalogs.
-const {test}=require('node:test'),assert=require('node:assert/strict');const {openTenantConnection}=require('../apps/api/src/storage/tenant-connection');
-const columns={schema_version:{id:'integer',version:'integer'},organizations:{id:'text',name:'text',payload:'jsonb',revision:'bigint'},logins:{login:'text',organization_id:'text',user_id:'text'},sessions:{token_hash:'text',organization_id:'text',user_id:'text'}};
-function con(table,type,cols,referenced_table=null,referenced_columns=[]){return {table_name:table,contype:type,columns:cols,referenced_schema:referenced_table?'crm_tenant':null,referenced_table,referenced_columns};}
-const constraints=[con('schema_version','p',['id']),con('organizations','p',['id']),con('logins','p',['login']),con('sessions','p',['token_hash']),con('logins','u',['organization_id','user_id']),con('logins','f',['organization_id'],'organizations',['id']),con('sessions','f',['organization_id','user_id'],'logins',['organization_id','user_id'])];
-function mockPool(changes={}){const calls=[];let ended=0;return {calls,get ended(){return ended;},on(){},async end(){ended++;},async query(sql){calls.push(sql);if(sql==='SELECT 1')return {rowCount:1,rows:[{}]};throw Error('unexpected');},async connect(){return {async query(sql){calls.push(sql);if(sql.startsWith('SELECT current_database()'))return {rowCount:1,rows:[{name:changes.name||'new_db',legacy:changes.legacy||null}]};if(sql.startsWith('SELECT version'))return {rowCount:1,rows:[{version:1}]};if(sql.includes('information_schema.columns'))return {rows:Object.entries(columns).flatMap(([table,fields])=>Object.entries(fields).map(([column,type])=>({table_name:table,column_name:column,data_type:type,is_nullable:'NO'})))};if(sql.includes('FROM pg_constraint'))return {rows:changes.missing?constraints.slice(0,-1):constraints};return {rowCount:0,rows:[]};},release(){}};}};}
-function open(pool){return openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:'old_db',PoolClass:class {constructor(){return pool;}}});}
-test('tenant connection verifies schema without writing and forbids unscoped access',async()=>{
- const pool=mockPool(),runtime=open(pool);await runtime.ready;await runtime.check();await assert.rejects(runtime.transact(()=>null),/unscoped_tenant_transaction_forbidden/);assert(!pool.calls.some(s=>/^(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)/.test(s)));assert(pool.calls.includes('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));await runtime.close();assert.equal(pool.ended,1);
+// Synthetic verifier double only: catalog-level PostgreSQL checks are covered
+// by database-bootstrap-postgres.test.cjs on a real PostgreSQL 18.7 server.
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {openTenantConnection}=require('../apps/api/src/storage/tenant-connection');
+function mockPool(){
+ const calls=[];let ended=0;
+ const client={async query(sql){calls.push(sql);return {rowCount:1,rows:[{}]};},release(){calls.push('RELEASE');}};
+ return {calls,get ended(){return ended;},on(){},async end(){ended++;},async query(sql){calls.push(sql);return {rowCount:1,rows:[{}]};},async connect(){return client;}};
+}
+function verifier(changes={}){return async(client,database,options)=>{
+ assert.equal(database,'new_db');assert.equal(options.sharedExistingDatabase,changes.shared===true);
+ assert(callsOf(client).includes('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));
+ if(changes.error)throw Error(changes.error);
+ return {database,postgresVersion:'18.7',core:{tables:13},relationalMigrations:{version:1},tenant:{schemaVersion:1}};
+};}
+function callsOf(client){return client.__calls||[];}
+function open(pool,changes={}){
+ const verifyReady=async(client,database,options)=>{
+  client.__calls=pool.calls;
+  return verifier({...changes,shared:options.sharedExistingDatabase})(client,database,options);
+ };
+ return openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:changes.shared?'new_db':'old_db',sharedExistingDatabase:changes.shared===true,PoolClass:class {constructor(){return pool;}},verifyReady});
+}
+
+test('tenant connection awaits read-only database verification and forbids unscoped access',async()=>{
+ const pool=mockPool(),runtime=open(pool);await runtime.ready;await runtime.check();
+ await assert.rejects(runtime.transact(()=>null),/unscoped_tenant_transaction_forbidden/);
+ assert(pool.calls.includes('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));assert(pool.calls.includes('COMMIT'));assert(pool.calls.includes('SELECT 1'));
+ assert(!pool.calls.some(sql=>/^(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE)\b/.test(sql)));
+ await runtime.close();assert.equal(pool.ended,1);
 });
-test('tenant connection fails closed on legacy database or missing composite foreign key',async()=>{
- for(const changes of [{legacy:'clinic_state'},{name:'wrong'},{missing:true}]){
-  const pool=mockPool(changes),runtime=open(pool);await assert.rejects(runtime.ready,/tenant_database_mismatch|unsupported_tenant_schema/);assert(pool.calls.includes('ROLLBACK'));assert.equal(pool.ended,1);
+test('tenant connection fails closed when a read-only preflight finds invalid schema or database identity',async()=>{
+ for(const code of ['tenant_database_mismatch','unsupported_tenant_schema','unsupported_relational_schema_migration','postgres_version_unsupported']){
+  const pool=mockPool(),runtime=open(pool,{error:code});await assert.rejects(runtime.ready,new RegExp(code));assert(pool.calls.includes('ROLLBACK'));assert.equal(pool.ended,1);
  }
  assert.throws(()=>openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'same',legacyDatabaseName:'same'}),/tenant_database_configuration_required/);
 });
-test('shared database connection requires explicit mode and a legacy store',async()=>{
- const pool=mockPool({legacy:'clinic_state'});const runtime=openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:'new_db',sharedExistingDatabase:true,PoolClass:class {constructor(){return pool;}}});await runtime.ready;await runtime.close();
- const missing=mockPool();const r=openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:'new_db',sharedExistingDatabase:true,PoolClass:class {constructor(){return missing;}}});await assert.rejects(r.ready,/tenant_database_mismatch/);
+test('shared database connection explicitly passes shared-existing-database readiness mode',async()=>{
+ const pool=mockPool(),runtime=open(pool,{shared:true});await runtime.ready;await runtime.close();assert(pool.calls.includes('COMMIT'));
  assert.throws(()=>openTenantConnection({databaseUrl:'postgresql://dummy/new_db',expectedDatabase:'new_db',legacyDatabaseName:'old_db',sharedExistingDatabase:true}),/tenant_database_configuration_required/);
 });

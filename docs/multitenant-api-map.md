@@ -2,7 +2,7 @@
 
 ## Статус: ограниченный tenant storage, не production-ready
 
-Штатный сервер выбирает `legacy` или `tenant` только через явный `CRM_STORAGE_MODE`. Tenant mode использует `DATABASE_URL` и точное `TENANT_DATABASE_NAME`, проверяет существующую `crm_tenant` схему read-only и не выполняет DDL при запуске. Регистрация/clinic-name login работают в tenant storage, но самостоятельная регистрация не подтверждает владение клиникой. Реальная PostgreSQL/staging-приёмка не проведена.
+Штатный сервер выбирает `legacy` или `tenant` только через явный `CRM_STORAGE_MODE`. Tenant mode использует `DATABASE_URL` и точное `TENANT_DATABASE_NAME`, выполняет read-only проверки PostgreSQL/CRM/tenant schema и migration history без DDL при запуске. Явные `db:check`, `db:preview`, `db:bootstrap` и `db:migrate` описаны в [first-deployment runbook](postgres-first-deployment.md), не запускаются автоматически и требуют confirmation для изменений. Локальный bootstrap/API/readiness acceptance прошёл на PostgreSQL 18.7; staging/production приёмка отдельно не проводилась. Регистрация/clinic-name login работают в tenant storage, но самостоятельная регистрация не подтверждает владение клиникой.
 
 ## Контекст данных
 

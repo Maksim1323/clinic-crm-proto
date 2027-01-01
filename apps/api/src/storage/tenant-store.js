@@ -6,6 +6,7 @@ const crypto=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
 const identity=require('../workflow/identity');
 const {matchesRequired}=require('../workflow/clinic-login');
+const tenantSchema=require('./tenant-schema');
 const ORG=/^org_[a-f0-9]{32}$/;
 const TOKEN=/^[a-zA-Z0-9_-]{43}$/;
 const LOGIN=/^[a-zA-Z0-9_.-]{3,40}$/;
@@ -34,30 +35,9 @@ async function transaction(pool,fn){
  catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 // Explicit operation only. The default requires a separate empty DB. The
-// shared mode creates only crm_tenant next to the legacy schema; it does not
-// migrate old data. Runtime startup never calls this initializer.
-async function initializeTenantSchema(pool,expectedDatabase,{sharedExistingDatabase=false}={}){
- if(typeof expectedDatabase!=='string'||!expectedDatabase||expectedDatabase.length>63||typeof sharedExistingDatabase!=='boolean')throw Error('tenant_database_confirmation_required');
- return transaction(pool,async c=>{
-  await c.query('SELECT pg_advisory_xact_lock(735812761)');
-  const db=await c.query("SELECT current_database() AS name,to_regclass('public.clinic_state') AS legacy,to_regclass('crm_tenant.schema_version') AS version_table, EXISTS (SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace WHERE r.relkind IN ('r','p','v','m','f','S') AND n.nspname NOT IN ('pg_catalog','information_schema','crm_tenant') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%') AS other_tables, EXISTS (SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname='crm_tenant') AS tenant_objects");
-  if(db.rowCount!==1||db.rows[0].name!==expectedDatabase)throw Error('tenant_database_mismatch');
-  if(sharedExistingDatabase){if(!db.rows[0].legacy)throw Error('legacy_database_required');}
-  else if(db.rows[0].legacy!==null||db.rows[0].other_tables!==false)throw Error('separate_empty_database_required');
-  if(db.rows[0].version_table!==null){
-   const version=await c.query('SELECT version FROM crm_tenant.schema_version WHERE id=1 FOR UPDATE');
-   const tables=await c.query("SELECT to_regclass('crm_tenant.organizations') AS organizations,to_regclass('crm_tenant.logins') AS logins,to_regclass('crm_tenant.sessions') AS sessions");
-   if(version.rowCount!==1||version.rows[0].version!==1||tables.rowCount!==1||!tables.rows[0].organizations||!tables.rows[0].logins||!tables.rows[0].sessions)throw Error('unsupported_tenant_schema');
-   return;
-  }
-  if(db.rows[0].tenant_objects!==false)throw Error('unsupported_tenant_schema');
-  await c.query('CREATE SCHEMA IF NOT EXISTS crm_tenant');
-  await c.query('CREATE TABLE crm_tenant.schema_version (id integer PRIMARY KEY CHECK (id=1),version integer NOT NULL)');
-  await c.query("CREATE TABLE crm_tenant.organizations (id text PRIMARY KEY CHECK (id ~ '^org_[a-f0-9]{32}$'),name text NOT NULL CHECK (length(name) BETWEEN 1 AND 120),payload jsonb NOT NULL,revision bigint NOT NULL DEFAULT 0)");
-  await c.query('CREATE TABLE crm_tenant.logins (login text PRIMARY KEY,organization_id text NOT NULL REFERENCES crm_tenant.organizations(id) ON DELETE RESTRICT,user_id text NOT NULL,UNIQUE(organization_id,user_id))');
-  await c.query('CREATE TABLE crm_tenant.sessions (token_hash text PRIMARY KEY,organization_id text NOT NULL,user_id text NOT NULL,FOREIGN KEY (organization_id,user_id) REFERENCES crm_tenant.logins(organization_id,user_id) ON DELETE RESTRICT)');
-  await c.query('INSERT INTO crm_tenant.schema_version(id,version) VALUES(1,1)');
- });
+// shared mode prepares crm_tenant next to clinic_state without moving data.
+async function initializeTenantSchema(pool,expectedDatabase,options={}){
+ return transaction(pool,client=>tenantSchema.initializeTenantSchemaInTransaction(client,expectedDatabase,options));
 }
 // Maintain only changed keys. The caller holds the organization's row lock.
 // Delete dependent sessions before changing login rows to satisfy the FK.

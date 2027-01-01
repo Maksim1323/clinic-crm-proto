@@ -21,18 +21,19 @@ Backend не раздаёт Frontend и не читает его каталог.
 
 ## PostgreSQL и миграции
 
-PostgreSQL runtime принимает `DATABASE_URL`. На Render/production `legacy` запрещён; `tenant` требует точный `TENANT_DATABASE_NAME` и уже подготовленную схему. Tenant startup выполняет read-only checks и не создаёт DDL или не переносит данные. Самостоятельная регистрация tenant пока не проверяет право представлять клинику; защита signup/login остаётся неполной, реальная PostgreSQL-проверка tenant-маршрутов и production-приёмка не завершены.
+PostgreSQL runtime принимает `DATABASE_URL`. На Render/production `legacy` запрещён; `tenant` требует точный `TENANT_DATABASE_NAME` и уже подготовленную схему. Tenant startup и `/ready` выполняют aggregate read-only checks и не создают DDL или не переносят данные. Операционные команды `db:check`/`db:preview` read-only; явно подтверждаемые `db:bootstrap` и `db:migrate` никогда не запускаются из `npm start` или deploy. Bootstrap предназначен только для пустой PostgreSQL 18.7+ database; migrate требует существующую `clinic_state` и не делает tenant data cutover. См. [PostgreSQL/Aiven/Render first-deployment runbook](postgres-first-deployment.md). Самостоятельная регистрация tenant не проверяет право представлять клинику; защита signup/login остаётся неполной, staging и production-приёмка не завершены.
 
-SQL DDL находится в нескольких действующих JavaScript-путях, которые не сводились в общий runner:
+SQL DDL находится в нескольких действующих JavaScript-путях, не сведённых в единый миграционный runner:
 
-- `apps/api/src/storage/transaction-store.js` подготавливает `clinic_state` и запускает legacy/relational bootstrap.
+- `apps/api/src/storage/transaction-store.js` подготавливает `clinic_state` в legacy runtime и запускает существующий relational mirror path.
 - `apps/api/src/storage/relational-state.js` создаёт и поддерживает `crm_v2`-таблицы плюс совместимое JSONB-зеркало `clinic_state`.
 - `apps/api/src/storage/schema-migrations.js` ведёт checksummed registry `crm_v2.schema_migrations`; версия `001` находится в `apps/api/src/storage/migrations/`.
-- `apps/api/src/storage/tenant-store.js` содержит отдельный initializer `crm_tenant`; вызывается только explicit preparation scripts.
-- `apps/api/src/storage/tenant-connection.js` проверяет tenant-схему при runtime без DDL.
+- `apps/api/src/storage/tenant-schema.js` описывает checksummed DDL manifest `crm_tenant`; единственный tenant schema writer вызывается только явными operator/preparation operations.
+- `apps/api/src/storage/schema-audit.js` и `schema-readiness.js` проверяют PostgreSQL version, реальные таблицы/колонки/indexes/constraints, migration histories и CRM mirror без исправления схемы.
+- `scripts/database-operator.js` предоставляет отдельные `check`, `preview`, `bootstrap` и `migrate`; `apps/api/src/storage/tenant-connection.js` выполняет read-only readiness verification на runtime.
 - `apps/api/src/storage/tenant-migration.js` и operator scripts реализуют отдельный, явно подтверждаемый same-database rehearsal/cutover workflow.
 
-Перемещения сохранили содержимое файлов миграций и их checksums. Новая SQL-схема, автоматическая миграция при запуске, изменение схемы, data conversion и реальные подключения здесь не выполнялись. Для перехода на Aiven прежде потребуется согласованная подготовка: текущий tenant bootstrap рассчитан на существующий `public.clinic_state` и `crm_tenant` рядом, поэтому пустая база не становится готовой только после добавления URL. См. [deployment.md](deployment.md), [storage-migration.md](storage-migration.md), [shared-database-plan.md](shared-database-plan.md).
+Новый `npm run test:database` прошёл на изолированном локальном PostgreSQL 18.7: проверены bootstrap/idempotency, migrations, tenant API/readiness, сохранение legacy и tenant data, и fail-closed сценарии. Это не Aiven/staging restore, backup drill, concurrency review или production approval. См. [deployment.md](deployment.md), [storage-migration.md](storage-migration.md), [shared-database-plan.md](shared-database-plan.md).
 
 В relational storage сохраняется общая блокировка `clinic_state`, полная загрузка состояния и двойная запись для совместимости со старыми версиями. Это ограничивает параллелизм и не является промышленной масштабируемой схемой. Worker queue рассчитана на один процесс, а внешнее демо-расписание не является МИС.
 

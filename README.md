@@ -29,9 +29,10 @@ npm run test:unit
 npm run test:providers
 npm run test:api
 npm run test:ui
-# npm test также включает PostgreSQL integration tests;
-# для них нужны отдельные disposable local DB из docs/test-suites.md
+npm test
 ```
+
+`npm test` запускает обычный suite с очищенным DB environment: PostgreSQL suites пропускаются, а не подключаются к случайной базе. Отдельная реальная PostgreSQL 18.7 bootstrap-проверка доступна как `npm run test:database`; она требует disposable loopback PostgreSQL и явное подтверждение, создаёт тестовые базы и оставляет их на месте. PostgreSQL prerequisites и DB-группы описаны в [test guide](docs/test-suites.md), а first-deployment шаги — в [PostgreSQL/Aiven + Render runbook](docs/postgres-first-deployment.md).
 
 ## Где что находится
 

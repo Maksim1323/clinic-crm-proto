@@ -17,17 +17,31 @@ npm test
 npm run test:unit
 npm run test:providers
 npm run test:integration
+npm run test:database
 ```
 
 - `test:unit` — unit, in-process HTTP/UI и workflow-тесты с изолированным fake MTProto-клиентом; без PostgreSQL- и provider-групп.
 - `test:providers` — контрактные тесты адаптеров с fake fetch/клиентами. Команда не подключается к реальным аккаунтам, внешним API или provider sandbox.
-- `test:integration` — только тесты с PostgreSQL. До запуска проверяет loopback-хосты, уникальность баз, отдельное подтверждение и обязательные тестовые имена. При неполных или небезопасных prerequisites Node test runner не запускается.
+- `test:integration` — исторический набор DB-gated тестов. До запуска проверяет loopback-хосты, уникальность баз, отдельное подтверждение и обязательные тестовые имена. Некоторые тесты внутри набора удаляют/пересоздают тестовые схемы; запускать только на их отдельных disposable базах и не использовать, если оператор запретил эти действия.
+- `test:database` — отдельная проверка MedFlow bootstrap на PostgreSQL **18.7**, loopback-only, с выделенной `postgres` maintenance database. Создаёт новые уникальные `medflow_bootstrap_*_test` базы и намеренно оставляет их; не выполняет `DROP DATABASE`, `DROP SCHEMA`, `TRUNCATE` или reset.
 
 `npm run test:api` и `npm run test:ui` оставлены как существующие целевые команды.
 
 ## PostgreSQL prerequisites
 
 Все URL ниже должны указывать на **отдельные локальные одноразовые базы**, не на Render, shared/dev/production или данные пациентов. Тесты миграции, ролей, backup и хранилища выполняют `DROP`/reset таблиц и схем. В частности `tenant-migration-postgres.test.cjs` удаляет `crm_tenant`, `crm_v2` и `clinic_state` в выделенной `crm_tenant_migration_test`. Runner принимает только `localhost`, `127.0.0.1` или `::1`; не допускает URL query/host overrides; не печатает URL или credentials. Базы должны быть разными, потому что файлы запускаются параллельно.
+
+### Изолированная проверка bootstrap на PostgreSQL 18.7
+
+`test:database` — отдельно от исторического `test:integration` и без `DROP`/reset. Установите локальный disposable PostgreSQL 18.7, проверьте loopback-only connection к maintenance database `postgres` и роль с правом `CREATEDB`. Команда будет создавать отдельные уникальные базы и **оставляет** их на месте; указанный URL не должен вести к Aiven, Render, shared/dev, staging или production.
+
+```sh
+TEST_DATABASE_BOOTSTRAP_URL='postgresql://local-user@127.0.0.1:5432/postgres' \
+TEST_DATABASE_BOOTSTRAP_CONFIRM=I_UNDERSTAND_THESE_ARE_LOCAL_EMPTY_TEST_DATABASES \
+npm run test:database
+```
+
+Runner отклоняет remote host, URL overrides, иную database или отсутствие отдельного confirmation; URL/credentials не выводятся. На текущем этапе suite выполнен один раз на временном PostgreSQL 18.7 с синтетическими данными; он покрывает blank DB, repeated bootstrap, обе checksummed migration histories, tenant schema/indexes/FK, Backend tenant registration и `/ready`, данные после retry, legacy state preservation, empty partial-schema resume, occupied DB rejection и checksum-drift fail-closed. Это не заменяет staging backup/restore, cutover, multi-instance concurrency или production approval.
 
 `test:integration` требует эти переменные:
 

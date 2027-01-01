@@ -4,8 +4,8 @@ const assert=require('node:assert/strict');
 const suites=require('../scripts/test-suites.cjs');
 
 test('test groups partition all test files without hiding provider or PostgreSQL tests',()=>{
- const full=suites.filesFor('full'),unit=suites.filesFor('unit'),providers=suites.filesFor('providers'),integration=suites.filesFor('integration');
- const groups=[...unit,...providers,...integration];
+ const full=suites.filesFor('full'),unit=suites.filesFor('unit'),providers=suites.filesFor('providers'),integration=suites.filesFor('integration'),database=suites.filesFor('database');
+ const groups=[...unit,...providers,...integration,...database];
  assert.equal(new Set(groups).size,groups.length,'each test file belongs to one execution group');
  assert.deepEqual(groups.slice().sort(),full.slice().sort(),'groups cover every test file');
  assert(providers.includes('security-integration.test.cjs'));
@@ -60,6 +60,16 @@ test('PostgreSQL preflight accepts only local, distinct test databases and print
  assert(!errors.join('\n').includes('private-user'));
  assert(!errors.join('\n').includes('private-password'));
  assert(!errors.join('\n').includes('prod.example'));
+});
+
+test('PostgreSQL 18.7 bootstrap suite accepts only an explicitly confirmed loopback postgres maintenance URL',()=>{
+ assert(suites.validateDatabaseBootstrapEnvironment({}).some(item=>item.includes('TEST_DATABASE_BOOTSTRAP_CONFIRM')));
+ const safe={TEST_DATABASE_BOOTSTRAP_CONFIRM:suites.DATABASE_BOOTSTRAP_CONFIRM,TEST_DATABASE_BOOTSTRAP_URL:'postgresql://test@127.0.0.1:55439/postgres'};
+ assert.deepEqual(suites.validateDatabaseBootstrapEnvironment(safe),[]);
+ for(const url of ['postgresql://user:secret@remote.example/postgres','postgresql://user@127.0.0.1/postgres?host=remote.example','postgresql://user@127.0.0.1/production']){
+  const errors=suites.validateDatabaseBootstrapEnvironment({...safe,TEST_DATABASE_BOOTSTRAP_URL:url});
+  assert(errors.length>0);assert(!errors.join('\n').includes('secret'));assert(!errors.join('\n').includes('remote.example'));
+ }
 });
 
 test('PostgreSQL preflight rejects database sharing, query overrides, and non-test names',()=>{

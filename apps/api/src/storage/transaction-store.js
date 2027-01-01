@@ -10,6 +10,19 @@ function validate(state, normalize=true) {
   if(!Array.isArray(state.jobs)){if(state.jobs!==undefined)throw Error('invalid_store');if(normalize)state.jobs=[];}
   return state;
 }
+async function initializeLegacySchema(client){
+  await client.query('SELECT pg_advisory_xact_lock(735812760)');
+  await client.query('CREATE TABLE IF NOT EXISTS clinic_state (id integer PRIMARY KEY CHECK (id=1), payload jsonb NOT NULL)');
+  await client.query('INSERT INTO clinic_state (id,payload) VALUES (1,$1::jsonb) ON CONFLICT (id) DO NOTHING',[JSON.stringify(EMPTY())]);
+  // Lock the compatibility row before entity DDL, preserving the same order as
+  // live legacy transactions and the existing deployment migration path.
+  const legacy=await client.query('SELECT payload,md5(payload::text) AS hash FROM clinic_state WHERE id=1 FOR UPDATE');
+  if(legacy.rowCount!==1)throw Error('invalid_store');
+  await relational.initialize(client);
+  const migration=await schemaMigrations.apply(client);
+  await relational.load(client,validate(legacy.rows[0].payload,false),legacy.rows[0].hash);
+  return {relationalMigration:migration};
+}
 function openTransactionStore(config,{onLockWait=()=>{},onPoolError=()=>{}}={}) {
   if(typeof onLockWait!=='function'||typeof onPoolError!=='function')throw Error('invalid_storage_observer');
   if(config.databaseUrl) {
@@ -19,15 +32,7 @@ function openTransactionStore(config,{onLockWait=()=>{},onPoolError=()=>{}}={}) 
       const client=await pool.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT pg_advisory_xact_lock(735812760)');
-        await client.query('CREATE TABLE IF NOT EXISTS clinic_state (id integer PRIMARY KEY CHECK (id=1), payload jsonb NOT NULL)');
-        await client.query('INSERT INTO clinic_state (id,payload) VALUES (1,$1::jsonb) ON CONFLICT (id) DO NOTHING',[JSON.stringify(EMPTY())]);
-        // Take the compatibility row lock before touching entity tables: live
-        // transactions use the same order, preventing deploy-time deadlocks.
-        const legacy=await client.query('SELECT payload,md5(payload::text) AS hash FROM clinic_state WHERE id=1 FOR UPDATE');
-        await relational.initialize(client);
-        await schemaMigrations.apply(client);
-        await relational.load(client,validate(legacy.rows[0].payload,false),legacy.rows[0].hash);
+        await initializeLegacySchema(client);
         await client.query('COMMIT');
       }catch(error){try{await client.query('ROLLBACK');}catch(_){}throw error;}finally{client.release();}
     })();
@@ -74,4 +79,4 @@ function openTransactionStore(config,{onLockWait=()=>{},onPoolError=()=>{}}={}) 
   async function inspect(fn){await lock;const value=fn(structuredClone(state));if(value&&typeof value.then==='function')throw Error('async_inspection_forbidden');return value;}
   return {ready:Promise.resolve(),transact,inspect,close:async()=>{await lock;},kind:'temporary'};
 }
-module.exports={openTransactionStore};
+module.exports={openTransactionStore,initializeLegacySchema};
