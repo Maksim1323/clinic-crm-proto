@@ -4,8 +4,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {createObservability,classifyRequestRoute}=require('../src/observability/monitor');
-const {createServer}=require('../src/app');
+const {createObservability,classifyRequestRoute}=require('../apps/api/src/observability/monitor');
+const {createServer}=require('../apps/api/src/app');
 
 const METRICS_TOKEN='synthetic_metrics_token_that_is_long_enough_123456';
 const CORRELATION_ID='00000000-0000-4000-8000-000000000123';

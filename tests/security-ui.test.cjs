@@ -40,7 +40,7 @@ test('CSP enforces script-src without inline handlers; manual-card form payload 
   const scriptTags = [...parsed.querySelectorAll('script')];
   assert(scriptTags.length > 0, 'the page loads its JavaScript bundles');
   assert(scriptTags.every(script => script.hasAttribute('src') && !script.textContent.trim()), 'no inline script blocks');
-  const eventSource = fs.readFileSync(path.join(__dirname, '..', 'js', 'ui-events.js'), 'utf8');
+  const eventSource = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'js', 'ui-events.js'), 'utf8');
   const actionBlock = eventSource.match(/const actions=Object\.freeze\(\{([\s\S]*?)\n  \}\);/);
   assert(actionBlock, 'delegated action map exists');
   const registeredActions = new Set([...actionBlock[1].matchAll(/^\s*'([^']+)'\s*:/gm)].map(match => match[1]));

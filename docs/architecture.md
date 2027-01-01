@@ -1,19 +1,43 @@
 # Структура и границы прототипа
 
-- `index.html`, `css/`, `js/` — статический интерфейс. Файлы оставлены в корне намеренно: так не ломается существующий сайт GitHub Pages и сохранён его дизайн.
-- `src/server.js` — штатный запуск и привязка к `PORT` на `0.0.0.0`; `src/server-bootstrap.js` требует явный `CRM_STORAGE_MODE` и собирает нужный storage dependency.
-- `src/app.js` — HTTP-маршруты, обработка webhook и очередь ответов. Очередь и хранение состояния рассчитаны на прототип и не являются масштабируемой промышленной архитектурой.
-- `src/config.js` — чтение переменных окружения; значений секретов в репозитории нет.
-- `src/integrations/` — HTTP-клиент и адаптеры Telegram, Gemini, GigaChat и OpenAI-совместимого API.
-- `src/workflow/triage.js` — предварительные триггеры передачи и проверки текстовых ответов. Правила не гарантируют безопасность или клиническую корректность.
-- `src/storage/json-store.js` — временное JSON-хранилище для одного процесса. По умолчанию файл расположен в `/tmp`; это **не** постоянная БД.
-- `tests/` — тесты сценария администратора и API. Внешние API подменяются заглушками.
-- `server.js` — совместимый переходник для старой команды `node server.js`.
+## Monorepo
 
-Статический сайт GitHub Pages не запускает Node.js. Telegram и выбранный ИИ требуют отдельного Web Service, который обслуживает и интерфейс, и API с одного домена. У каждого Telegram-чата есть отдельная карточка, которая автоматически не объединяется с ручными карточками и не подключена к МИС. В явном `CRM_STORAGE_MODE=legacy` Telegram-чаты, ручные карточки и задачи хранятся в одноклиническом серверном хранилище: PostgreSQL при `DATABASE_URL`, локальный JSON иначе. Первый этап перехода на таблицы выполнен в схеме `crm_v2`: карточки, сообщения, диалоги, задачи, сотрудники, роли, настройки и аудит разделены на строки. Данные каждой сущности пока частично содержатся в JSONB. Новая версия читает таблицы, сохраняет зеркало `clinic_state` для совместимости и на каждом изменении сверяет обе формы. Транзакции пока используют одну общую блокировку и читают всё состояние: это не промышленная архитектура и ещё не даёт независимого параллелизма записей. См. `storage-migration.md`. В явном `CRM_STORAGE_MODE=tenant` bootstrap проверяет `crm_tenant` и создаёт tenantStore connection без DDL или миграции; организация выбирается только по проверенной сессии. TEN-02 включает регистрацию организации с первым управляющим и clinic-name login через tenantStore; саморегистрация не проверяет владение клиникой. TEN-03 добавила кодовые барьеры API/jobs: authenticated API работает через scoped session store, глобальные интеграции и фоновая обработка отключены; реальная PostgreSQL-проверка, межэкземплярная защита signup и production-приёмка ещё не завершены. Tenant startup не означает готовность к пользователям или реальным данным. Без заданного режима штатный запуск завершается ошибкой, а fallback между storage запрещён. Автоматического импорта старых локальных карточек и задач нет; кнопка импорта убрана из интерфейса. Прежний механизм остаётся в коде и не удаляет исходные записи браузера. Ответственного задачи, ручной карточки и Telegram-чата можно связать с личной учётной записью сотрудника. Старые текстовые имена остаются отдельными.
+- `apps/web/` — единственный статический Frontend: `index.html`, CSS, браузерные JS, изображение и Cloudflare `_headers`.
+- `apps/api/` — Node.js workspace Backend. `apps/api/src/server.js` и `server-bootstrap.js` запускают HTTP API; `app.js` содержит API routes, webhook handling и backend workers.
+- `apps/api/src/integrations/` — адаптеры Telegram, VK, Gmail, Mail.ru, WhatsApp, AI-провайдеров и общий HTTP-клиент.
+- `apps/api/src/workflow/` — CRM бизнес-правила, роли, авторизация, задачи и обработка диалогов.
+- `apps/api/src/storage/` — локальное JSON-хранилище, PostgreSQL и существующие отдельные relational/tenant schema paths.
+- `scripts/`, `tests/`, `docs/` и GitHub CI остаются общими; root npm workspace использует один lockfile, API-зависимости объявлены в `apps/api/package.json`.
+- В коде не найден модуль, который действительно должен исполняться и в браузере, и в Backend, поэтому искусственный `shared/` пакет не создан. Старый дублирующий `cloudflare-pages/` каталог удалён; UI поддерживается один раз.
 
-Состояния диалога: `ai` → `waiting` (нужен человек) → `assigned` (человек взял диалог); возврат `assigned` → `ai` включается сотрудником. Фоновые задания выполняются одним процессом; прерванная или неподтверждённая отправка направляется сотруднику вместо автоматического повтора. Очередь и уведомления не являются промышленным решением.
+Backend не раздаёт Frontend и не читает его каталог. Production browser config содержит только публичный точный API origin, подставляемый Pages build из `CRM_API_BASE_URL`; секреты остаются в Backend environment. Локальный/test harness для UI находится вне API workspace: `scripts/dev-web.cjs` и `scripts/web-assets.cjs` могут отдельно раздавать статический UI и проксировать API только для разработки/тестов.
 
-На Render/production требуется явный `CRM_STORAGE_MODE=tenant`, `DATABASE_URL` и точный `TENANT_DATABASE_NAME`; legacy storage там отклоняется. Schema check не выполняет DDL или перенос данных. Tenant runtime не следует включать на действующем сервисе до резервной копии, подготовки схемы, межэкземплярной защиты регистрации, реальной PostgreSQL-проверки tenant-изоляции и производственной приёмки. Локальный legacy-режим надо выбирать явно (`CRM_STORAGE_MODE=legacy`). Роли и журнал действий есть, но полноценного неизменяемого аудита, всей необходимой защиты и эксплуатационной приёмки нет. Для реальных пациентов проект не пригоден.
+## Запуск и фоновые задачи
 
-Текущий путь сотрудника, ограничения карточек, ручного CSV-поиска окон и follow-up-задач описаны в [administrator-journey.md](administrator-journey.md) и [плане рабочего процесса](staff-workflow-plan.md).
+- API entrypoint: `apps/api/src/server.js`; штатный production selector: `apps/api/src/server-bootstrap.js`. Режим `CRM_STORAGE_MODE` обязателен, fallback между legacy/tenant отсутствует.
+- Render запускает root command `npm start`, который делегирует npm workspace `@clinic-crm/api`; bind выполняется на `0.0.0.0` и `PORT`.
+- Cloudflare Pages публикует только build output из `apps/web/dist`; API и Pages развёртываются отдельно. Подробные настройки и CORS/CSP — в [deployment.md](deployment.md) и [cloudflare-pages.md](cloudflare-pages.md).
+- Одноклинический legacy runtime содержит опрос интеграций, MTProto lifecycle и AI queue/worker timers в `apps/api/src/app.js`; они принадлежат Backend и не запускаются Cloudflare. Явный tenant runtime не активирует legacy integrations/worker timers и не наследует глобальные provider credentials.
+
+## PostgreSQL и миграции
+
+PostgreSQL runtime принимает `DATABASE_URL`. На Render/production `legacy` запрещён; `tenant` требует точный `TENANT_DATABASE_NAME` и уже подготовленную схему. Tenant startup выполняет read-only checks и не создаёт DDL или не переносит данные. Самостоятельная регистрация tenant пока не проверяет право представлять клинику; защита signup/login остаётся неполной, реальная PostgreSQL-проверка tenant-маршрутов и production-приёмка не завершены.
+
+SQL DDL находится в нескольких действующих JavaScript-путях, которые не сводились в общий runner:
+
+- `apps/api/src/storage/transaction-store.js` подготавливает `clinic_state` и запускает legacy/relational bootstrap.
+- `apps/api/src/storage/relational-state.js` создаёт и поддерживает `crm_v2`-таблицы плюс совместимое JSONB-зеркало `clinic_state`.
+- `apps/api/src/storage/schema-migrations.js` ведёт checksummed registry `crm_v2.schema_migrations`; версия `001` находится в `apps/api/src/storage/migrations/`.
+- `apps/api/src/storage/tenant-store.js` содержит отдельный initializer `crm_tenant`; вызывается только explicit preparation scripts.
+- `apps/api/src/storage/tenant-connection.js` проверяет tenant-схему при runtime без DDL.
+- `apps/api/src/storage/tenant-migration.js` и operator scripts реализуют отдельный, явно подтверждаемый same-database rehearsal/cutover workflow.
+
+Перемещения сохранили содержимое файлов миграций и их checksums. Новая SQL-схема, автоматическая миграция при запуске, изменение схемы, data conversion и реальные подключения здесь не выполнялись. Для перехода на Aiven прежде потребуется согласованная подготовка: текущий tenant bootstrap рассчитан на существующий `public.clinic_state` и `crm_tenant` рядом, поэтому пустая база не становится готовой только после добавления URL. См. [deployment.md](deployment.md), [storage-migration.md](storage-migration.md), [shared-database-plan.md](shared-database-plan.md).
+
+В relational storage сохраняется общая блокировка `clinic_state`, полная загрузка состояния и двойная запись для совместимости со старыми версиями. Это ограничивает параллелизм и не является промышленной масштабируемой схемой. Worker queue рассчитана на один процесс, а внешнее демо-расписание не является МИС.
+
+## Локальная разработка и ограничения
+
+`npm ci`, затем в двух терминалах: `CRM_STORAGE_MODE=legacy PORT=10000 npm start` и `WEB_PORT=4173 API_PROXY_TARGET=http://127.0.0.1:10000 npm run dev:web`; UI открывается на `http://localhost:4173`. В браузере API-запросы остаются относительными; dev server проксирует их в отдельный loopback API процесс. Этот локальный legacy запуск не предназначен для production.
+
+Не вводите реальные сведения пациентов. Прототип не является медицинской информационной системой; нет достаточной production security, privacy/legal review, полноценного неизменяемого аудита, эксплуатационной приёмки и проверенного восстановления. Подробнее — [security.md](security.md).

@@ -3,8 +3,8 @@ const sessionFixture=require('./session-fixture.cjs');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {routeIntake}=require('../src/workflow/intake');
-const {trigger}=require('../src/workflow/triage');
+const {routeIntake}=require('../apps/api/src/workflow/intake');
+const {trigger}=require('../apps/api/src/workflow/triage');
 const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 
 test('Запись и цены: уточнение только отсутствующих данных и ограничение попыток',()=>{

@@ -8,36 +8,52 @@
 
 ```bash
 npm ci
-CRM_STORAGE_MODE=legacy npm start
 ```
 
-`CRM_STORAGE_MODE` задаётся явно: `legacy` — только для локальной разработки; `tenant` — режим с проверенным `crm_tenant` в PostgreSQL. В tenant mode доступны самостоятельная регистрация клиники/первого управляющего и вход с названием клиники; регистрация не проверяет владение клиникой и пока не рассчитана на публичную production-эксплуатацию. Без режима запуск остановится, а legacy запрещён в production/Render. Windows PowerShell: `$env:CRM_STORAGE_MODE='legacy'; npm start`. Откройте `http://localhost:10000`. Для другого порта задайте `PORT`, например `PORT=8000 CRM_STORAGE_MODE=legacy npm start`. Пока секреты не настроены, интерфейс открывается, но Telegram и ИИ не подключены.
+Запустите API и статический dev-сервер в двух терминалах:
 
 ```bash
-npm test        # API + браузерные workflow-тесты без реальных ключей
+# Терминал 1 — API (только локально):
+CRM_STORAGE_MODE=legacy PORT=10000 npm start
+
+# Терминал 2 — Frontend + локальный same-origin proxy к API:
+WEB_PORT=4173 API_PROXY_TARGET=http://127.0.0.1:10000 npm run dev:web
+```
+
+Откройте `http://localhost:4173`. Frontend dev-сервер отдаёт только allow-listed файлы `apps/web/` и проксирует `/api/*` к отдельному loopback API; production API сам Frontend не раздаёт. Для PowerShell задайте `$env:CRM_STORAGE_MODE='legacy'` и `$env:PORT='10000'` перед `npm start`; во втором терминале задайте `$env:WEB_PORT='4173'` и `$env:API_PROXY_TARGET='http://127.0.0.1:10000'` перед `npm run dev:web`.
+
+`CRM_STORAGE_MODE` задаётся явно: `legacy` — только для локальной разработки; `tenant` — режим с проверенным `crm_tenant` в PostgreSQL. В tenant mode доступны самостоятельная регистрация клиники/первого управляющего и вход с названием клиники; регистрация не проверяет владение клиникой и пока не рассчитана на публичную production-эксплуатацию. Без режима запуск остановится, а legacy запрещён в production/Render. Внешний URL API, Pages-origin и Aiven-схема здесь намеренно не заданы; deployment prerequisites описаны отдельно. Пока интеграции не настроены, соответствующие каналы не подключены.
+
+```bash
+npm run test:unit
+npm run test:providers
 npm run test:api
 npm run test:ui
+# npm test также включает PostgreSQL integration tests;
+# для них нужны отдельные disposable local DB из docs/test-suites.md
 ```
 
 ## Где что находится
 
 ```text
-index.html, css/, js/        Статический интерфейс и GitHub Pages
-src/server.js               Штатный запуск Node.js
-src/server-bootstrap.js      Явный выбор legacy/tenant storage и bootstrap соединений
-src/app.js                  Маршруты, Telegram update handling и очередь ответов
-src/config.js               Настройки из окружения
-src/integrations/           Каналы сообщений, ИИ-провайдеры и HTTP-клиент
-certs/                      Публичный корневой сертификат для GigaChat
-src/workflow/               Триггеры передачи человеку
-src/storage/                Временное JSON-хранилище
-server.js                   Совместимость со старой командой запуска
-tests/                      Автоматические тесты
-docs/                       Архитектура, запуск и тестирование
-.env.example                Названия переменных без секретов
+apps/web/                   Статический Frontend, Cloudflare Pages artifact source
+apps/api/package.json       Node workspace и runtime-зависимости Backend
+apps/api/src/server.js      Штатный API entrypoint
+apps/api/src/server-bootstrap.js  Явный выбор legacy/tenant storage и соединений
+apps/api/src/app.js         API routes, webhook и workers; Frontend не раздаёт
+apps/api/src/integrations/  Каналы, ИИ-провайдеры и HTTP-клиент
+apps/api/src/workflow/      CRM бизнес-логика
+apps/api/src/storage/       JSON/PostgreSQL storage и отдельные migration paths
+apps/api/certs/             Публичный GigaChat root certificate
+scripts/                    Общие build, DB operator и check scripts
+tests/                      Unit, API, UI и database-gated tests
+docs/                       Архитектура, deployment и ограничения
+package.json / lock         Workspace, CI/test tools и один dependency lock
 ```
 
-- [Развёртывание на Render и настройка интеграций](docs/render.md)
+- [Границы монорепозитория и подготовка Cloudflare Pages + Render + Aiven](docs/deployment.md)
+- [Публикация статического Frontend в Cloudflare Pages](docs/cloudflare-pages.md)
+- [Развёртывание API на Render и настройка интеграций](docs/render.md)
 - [Подключение Telegram-аккаунта, VK, Gmail, Mail.ru и WhatsApp](docs/channel-integrations.md)
 - [Архитектура и ограничения](docs/architecture.md)
 - [Конституция ИИ-ассистента](docs/ai-constitution.md)
@@ -53,6 +69,6 @@ docs/                       Архитектура, запуск и тестир
 
 ## Важно
 
-**Не вводите реальные сведения пациентов.** Подключённый внешний календарь — публичное демо API без авторизации: любой посетитель его адреса может менять расписание, а изменения пропадают при перезапуске. Он не является рабочей МИС и предназначен только для вымышленных данных. Подробности — в [ограничениях демо-интеграции](docs/external-demo-schedule.md). Автоответ ИИ всегда включён в коде; без настроенного ИИ и активного канала ответы не отправляются. GitHub Pages показывает только статический интерфейс; сервер и API необходимо разворачивать отдельно. Настройки Telegram, VK, Gmail, Mail.ru, WhatsApp и ИИ управляющий вводит в CRM → «Интеграции»; секреты хранятся там зашифрованными под одним техническим ключом в Render, а сессионная строка Telegram не возвращается после сохранения. Курсор и данные CRM хранятся в PostgreSQL при настроенном `DATABASE_URL`, без него локально — во временной файловой системе. Личные учётные записи, базовые роли и журнал действий реализованы для прототипа; производственная безопасность, полноценный аудит и юридическая проверка отсутствуют.
+**Не вводите реальные сведения пациентов.** Подключённый внешний календарь — публичное демо API без авторизации: любой посетитель его адреса может менять расписание, а изменения пропадают при перезапуске. Он не является рабочей МИС и предназначен только для вымышленных данных. Подробности — в [ограничениях демо-интеграции](docs/external-demo-schedule.md). Автоответ ИИ всегда включён в коде; без настроенного ИИ и активного канала ответы не отправляются. Cloudflare Pages публикует только статические файлы `apps/web`; Render запускает отдельный API из npm workspace `apps/api`; PostgreSQL размещается независимо, целевой провайдер — Aiven. API не читает Frontend-файлы и не раздаёт их. В Render и Cloudflare настраиваются только точные origin/DB URL в окружениях соответствующих сервисов; значения, адреса и секреты не хранятся в Git. Действующий tenant runtime и схема БД требуют отдельной подготовки и production-проверок, поэтому эта структура сама по себе не является разрешением на запуск или подключение реальных данных. Личные учётные записи, базовые роли и журнал действий реализованы для прототипа; производственная безопасность, полноценный аудит и юридическая проверка отсутствуют.
 
 Секреты интеграций вводятся через CRM и не возвращаются после сохранения. Технический ключ шифрования и инфраструктурные секреты храните только в защищённой конфигурации сервиса, отдельно от Git и переписки. Подробности настройки новых каналов и курсоров почты — в [руководстве интеграций](docs/channel-integrations.md).

@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const backup = require('../src/security/backup');
+const backup = require('../apps/api/src/security/backup');
 
 const state = () => ({
   updates: [],

@@ -3,116 +3,107 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { ASSETS, FILES } = require('./pages-assets.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
-const PAGES = path.join(ROOT, 'cloudflare-pages');
+const WEB = path.join(ROOT, 'apps', 'web');
 const DEPLOYMENT_CONFIG = 'js/config.js';
-const ASSETS = Object.freeze([
-  'index.html',
-  'css/app.css',
-  'images/ai-message.png',
-  DEPLOYMENT_CONFIG,
-  'js/app.js',
-  'js/ui-state.js',
-  'js/staff-xlsx.js',
-  'js/telegram.js',
-  'js/restricted-role-ui.js',
-  'js/ai-settings-ui.js',
-  'js/integration-settings-ui.js',
-  'js/staff-assistant-ui.js',
-  'js/external-schedule-ui.js',
-  'js/ui-events.js'
-]);
-const EXPECTED = new Set([...ASSETS, '_headers']);
+const EXPECTED = new Set(FILES);
 
-function listFiles(directory, prefix = '') {
-  if (!fs.existsSync(directory)) return [];
-  return fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry => {
+function listFiles(directory, prefix = '', files = []) {
+  if (!fs.existsSync(directory)) return files;
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    return entry.isDirectory()
-      ? listFiles(path.join(directory, entry.name), relative)
-      : entry.isFile() ? [relative] : [];
-  });
+    if (!prefix && entry.isDirectory() && entry.name === 'dist') continue;
+    if (entry.isSymbolicLink()) throw Error(`Symbolic link is not a Pages asset: ${relative}`);
+    if (entry.isDirectory()) listFiles(path.join(directory, entry.name), relative, files);
+    else if (entry.isFile()) files.push(relative);
+  }
+  return files;
 }
 
-function normalizeDeploymentConfig(source) {
-  const pattern = /^([ \t]*const apiBaseUrl = )'([^'\\\r\n]*)';$/gm;
-  const matches = [...source.matchAll(pattern)];
-  if (matches.length !== 1) throw Error('js/config.js must define one plain apiBaseUrl string.');
-  return source.replace(pattern, "$1'<deployment-origin>';" );
+function parseSecurityHeaders(source) {
+  const headers = {};
+  for (const line of source.split(/\r?\n/)) {
+    const match = line.match(/^\s{2}([A-Za-z0-9-]+):\s*(.*?)\s*$/);
+    if (match) headers[match[1].toLowerCase()] = match[2];
+  }
+  return headers;
 }
 
 function check() {
   const errors = [];
-  const actual = new Set(listFiles(PAGES));
-  for (const file of EXPECTED) if (!actual.has(file)) errors.push(`Missing Pages file: ${file}`);
-  for (const file of actual) if (!EXPECTED.has(file)) errors.push(`Unexpected Pages file: ${file}`);
+  const actualFiles = listFiles(WEB).sort();
+  const actual = new Set(actualFiles);
+  for (const file of FILES) if (!actual.has(file)) errors.push(`Missing Frontend source asset: ${file}`);
+  for (const file of actualFiles) if (!EXPECTED.has(file)) errors.push(`Unexpected file inside the deployable Frontend: ${file}`);
 
-  for (const file of ASSETS) {
-    if (file === DEPLOYMENT_CONFIG) continue;
-    const source = path.join(ROOT, file);
-    const packaged = path.join(PAGES, file);
-    if (!fs.existsSync(source) || !fs.existsSync(packaged)) continue;
-    if (!fs.readFileSync(source).equals(fs.readFileSync(packaged))) errors.push(`Pages copy is out of date: ${file}`);
-  }
-
-  let apiOrigin = '';
-  const sourceConfigPath = path.join(ROOT, DEPLOYMENT_CONFIG);
-  const packagedConfigPath = path.join(PAGES, DEPLOYMENT_CONFIG);
-  if (fs.existsSync(sourceConfigPath) && fs.existsSync(packagedConfigPath)) {
-    const sourceConfig = fs.readFileSync(sourceConfigPath, 'utf8');
-    const packagedConfig = fs.readFileSync(packagedConfigPath, 'utf8');
+  const configPath = path.join(WEB, DEPLOYMENT_CONFIG);
+  const configSource = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+  const configPattern = /^([ \t]*const apiBaseUrl = )'([^'\\\r\n]*)';$/gm;
+  const configMatches = [...configSource.matchAll(configPattern)];
+  if (configMatches.length !== 1 || configMatches[0][2] !== '') {
+    errors.push('Frontend source js/config.js must contain one empty apiBaseUrl; Pages build injects the deployment origin.');
+  } else {
     try {
-      if (normalizeDeploymentConfig(sourceConfig) !== normalizeDeploymentConfig(packagedConfig)) {
-        errors.push('Pages js/config.js logic differs from the local config; only apiBaseUrl may be deployment-specific.');
-      } else {
-        const window = {};
-        vm.runInNewContext(packagedConfig, { window, URL }, { timeout: 100 });
-        if (typeof window.CRM_CONFIG?.apiBaseUrl !== 'string') throw Error('apiBaseUrl must be a string.');
-        if (window.CRM_CONFIG.apiBaseUrl) apiOrigin = new URL(window.crmApiUrl('/api/config-check')).origin;
+      const window = {};
+      vm.runInNewContext(configSource, { window, URL }, { timeout: 100 });
+      if (window.CRM_CONFIG?.apiBaseUrl !== '' || typeof window.crmApiUrl !== 'function') {
+        errors.push('Frontend source config must default to same-origin API requests.');
+      } else if (window.crmApiUrl('/api/config-check') !== '/api/config-check') {
+        errors.push('Frontend source config changed its same-origin API behavior.');
       }
     } catch (error) {
-      errors.push(`Invalid Pages js/config.js: ${error.message}`);
+      errors.push(`Invalid Frontend js/config.js: ${error.message}`);
     }
   }
 
-  if (fs.existsSync(path.join(PAGES, 'index.html'))) {
-    const html = fs.readFileSync(path.join(PAGES, 'index.html'), 'utf8');
+  const htmlPath = path.join(WEB, 'index.html');
+  if (fs.existsSync(htmlPath)) {
+    const html = fs.readFileSync(htmlPath, 'utf8');
     for (const match of html.matchAll(/\b(?:src|href)=["']([^"']+)["']/gi)) {
       const reference = match[1];
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(reference)) continue;
       let localPath;
       try { localPath = new URL(reference, 'https://pages-check.invalid/').pathname.slice(1); }
       catch (_) { errors.push(`Invalid local HTML reference: ${reference}`); continue; }
-      if (!actual.has(localPath)) errors.push(`HTML references an unshipped file: ${reference}`);
+      if (!actual.has(localPath)) errors.push(`HTML references a file outside the Frontend package: ${reference}`);
     }
   }
 
-  const headersPath = path.join(PAGES, '_headers');
-  if (fs.existsSync(headersPath)) {
-    const headers = fs.readFileSync(headersPath, 'utf8');
-    const csp = headers.match(/^\s*Content-Security-Policy:\s*(.+)$/mi)?.[1] || '';
-    if (!csp) errors.push('Cloudflare _headers must define Content-Security-Policy.');
-    const connectDirective = csp.split(';').map(item => item.trim()).find(item => item.startsWith('connect-src '));
-    const connectSources = connectDirective?.split(/\s+/).slice(1) || [];
-    if (!connectSources.includes("'self'")) errors.push('CSP must keep same-origin API access for local development.');
-    if (connectSources.some(source => source.includes('*') || source === 'https:' || source === 'http:')) errors.push('CSP connect-src must not use a wildcard or broad scheme source.');
-    if (apiOrigin && !connectSources.includes(apiOrigin)) errors.push('CSP connect-src must include the exact origin from Pages js/config.js.');
-    if (/Access-Control-Allow-Origin\s*:\s*\*/i.test(headers)) errors.push('Do not configure wildcard CORS in Pages headers.');
+  const headersPath = path.join(WEB, '_headers');
+  const headersText = fs.existsSync(headersPath) ? fs.readFileSync(headersPath, 'utf8') : '';
+  const headers = parseSecurityHeaders(headersText);
+  const csp = headers['content-security-policy'] || '';
+  if (!csp) errors.push('Cloudflare _headers must define Content-Security-Policy.');
+  for (const required of ["default-src 'self'", "script-src 'self'", "script-src-attr 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'self'"]) {
+    if (!csp.split(';').map(item => item.trim()).includes(required)) errors.push(`Frontend CSP is missing ${required}.`);
+  }
+  const connect = csp.split(';').map(item => item.trim()).find(item => item.startsWith('connect-src '));
+  const connectSources = connect?.split(/\s+/).slice(1) || [];
+  if (connectSources.length !== 1 || connectSources[0] !== "'self'") {
+    errors.push("Source CSP must keep connect-src limited to 'self'; build adds only the configured exact Backend origin.");
+  }
+  if (csp.split(';').map(item => item.trim()).some(item => /(?:^|\s)(?:https?:|\*|data:|blob:)(?:\s|$)/.test(item) && !item.startsWith('style-src ') && !item.startsWith('font-src ') && !item.startsWith('img-src '))) {
+    errors.push('Frontend CSP contains an overly broad source.');
+  }
+  if (/Access-Control-Allow-Origin\s*:\s*\*/i.test(headersText)) errors.push('Do not configure wildcard CORS in Pages headers.');
+  for (const required of ['x-content-type-options', 'referrer-policy', 'permissions-policy']) {
+    if (!headers[required]) errors.push(`Cloudflare _headers must define ${required}.`);
   }
 
   if (errors.length) throw Error(errors.join('\n'));
-  return { assets: ASSETS.length, files: actual.size };
+  return { assets: ASSETS.length, files: actualFiles.length };
 }
 
 if (require.main === module) {
   try {
     const result = check();
-    console.log(`Cloudflare Pages package OK: ${result.assets} static assets (deployment apiBaseUrl exempt from mirror comparison) and ${result.files - result.assets} Pages header file.`);
+    console.log(`Cloudflare Pages source OK: ${result.assets} allow-listed assets, ${result.files - result.assets} security header file; Backend origin is injected at build time.`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
   }
 }
 
-module.exports = { ASSETS, check };
+module.exports = { ASSETS, FILES, WEB, listFiles, parseSecurityHeaders, check };

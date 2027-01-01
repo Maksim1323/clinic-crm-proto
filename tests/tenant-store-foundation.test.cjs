@@ -2,8 +2,8 @@
 // Unit tests use an injected query double, not a database or a running server.
 // They cannot demonstrate PostgreSQL concurrency or deployed tenant isolation.
 const {test}=require('node:test');const assert=require('node:assert/strict');
-const {initializeTenantSchema,createTenantStore}=require('../src/storage/tenant-store');
-const identity=require('../src/workflow/identity');
+const {initializeTenantSchema,createTenantStore}=require('../apps/api/src/storage/tenant-store');
+const identity=require('../apps/api/src/workflow/identity');
 function schemaPool(info){const calls=[];return {calls,async connect(){return {query:async(sql)=>{calls.push(sql);if(sql.startsWith('SELECT current_database()'))return {rowCount:1,rows:[{version_table:null,tenant_objects:false,...info}]};if(sql.startsWith('SELECT version'))return {rowCount:0,rows:[]};return {rowCount:0,rows:[]};},release(){}};}};}
 test('schema initialization refuses legacy, unexpected or occupied databases before DDL',async()=>{
  for(const info of [{name:'wrong',legacy:null,other_tables:false},{name:'target',legacy:'clinic_state',other_tables:false},{name:'target',legacy:null,other_tables:true}]){

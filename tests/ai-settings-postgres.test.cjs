@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{createServer}=require('./telegram-user-test-support.cjs'),{DEFAULTS}=require('../src/workflow/ai-settings');
+const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{createServer}=require('./telegram-user-test-support.cjs'),{DEFAULTS}=require('../apps/api/src/workflow/ai-settings');
 const url=process.env.TEST_AI_DATABASE_URL;
 test('PostgreSQL: конкурентные публикации, проверка между экземплярами и сохранение версий после перезапуска',{skip:!url},async t=>{
  const db=new Pool({connectionString:url});await db.query('DROP SCHEMA IF EXISTS crm_v2 CASCADE');await db.query('DROP TABLE IF EXISTS clinic_state');const env={DATABASE_URL:url,ADMIN_TOKEN:'setup-token-at-least-24-characters'};let a=createServer({env}),b=createServer({env});await Promise.all([a.ready,b.ready]);await Promise.all([new Promise(r=>a.listen(0,'127.0.0.1',r)),new Promise(r=>b.listen(0,'127.0.0.1',r))]);t.after(()=>{a.close();b.close();db.end()});

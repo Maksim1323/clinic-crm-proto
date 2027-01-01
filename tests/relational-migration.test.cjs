@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg');
-const {openTransactionStore}=require('../src/storage/transaction-store');
-const relational=require('../src/storage/relational-state');
+const {openTransactionStore}=require('../apps/api/src/storage/transaction-store');
+const relational=require('../apps/api/src/storage/relational-state');
 const url=process.env.TEST_MIGRATION_DATABASE_URL;
 const config={databaseUrl:url};
 const initial={updates:[11,12],sends:{send1:{status:'pending',chatId:'42'}},jobs:[{id:'job',stage:'queued',chatId:'42'}],
@@ -85,7 +85,7 @@ test('PostgreSQL: неполные или неточно представимы�
 });
 
 test('PostgreSQL: существующие сотрудники и права работают после переноса без повторного bootstrap',{skip:!url},async t=>{
- const pool=new Pool({connectionString:url});t.after(()=>pool.end());const identity=require('../src/workflow/identity');const secret=await identity.passwordHash('Strongpass123456');
+ const pool=new Pool({connectionString:url});t.after(()=>pool.end());const identity=require('../apps/api/src/workflow/identity');const secret=await identity.passwordHash('Strongpass123456');
  const seeded=structuredClone(initial);seeded.staffUsers.u_abc={...seeded.staffUsers.u_abc,login:'admin',role:'administrator',password:secret};await reset(pool,seeded);
  const {createServer}=require('./telegram-user-test-support.cjs');const app=createServer({env:{DATABASE_URL:url,ADMIN_TOKEN:'setup-token-at-least-24-characters',AI_AUTO_REPLY:'false'}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>app.close());const root='http://127.0.0.1:'+app.address().port;
  const status=await(await fetch(root+'/api/auth/status')).json();assert.equal(status.configured,true);

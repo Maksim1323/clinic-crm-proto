@@ -3,7 +3,7 @@ require('./session-fixture.cjs');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer}=require('../src/app');
+const {createServer}=require('../apps/api/src/app');
 
 class FakeSession{constructor(){this._entities=new Map();this.state=null;}getUpdateState(){return this.state;}setUpdateState(value){this.state=value;}async processEntities(){}}
 class FakeClient{

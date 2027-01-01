@@ -3,7 +3,8 @@
 // Fake the MTProto user-account transport at the client boundary. Inbound
 // messages are delivered to the registered NewMessage listener directly; no
 // HTTP webhook or Telegram network endpoint is part of this fixture.
-const {createServer: createApplicationServer}=require('../src/app');
+const {createServer: createApplicationServer}=require('../apps/api/src/app');
+const {serveFrontendAsset}=require('../scripts/web-assets.cjs');
 
 class TestSession {
  constructor(){this._entities=new Map();this._updateState=null;}
@@ -71,6 +72,14 @@ function createServer(options={}){
   NewMessage:TestNewMessage
  };
  const server=createApplicationServer({...options,env,telegramUserDependencies});
+ // Legacy UI journey tests need a same-origin browser harness. This wrapper
+ // composes the static Frontend and API only in tests; apps/api never serves it.
+ const apiRequestHandlers=server.listeners('request');
+ server.removeAllListeners('request');
+ server.on('request',(req,res)=>{
+  if(serveFrontendAsset(req,res))return;
+  for(const handler of apiRequestHandlers)handler.call(server,req,res);
+ });
  const originalReady=server.ready,listen=server.listen.bind(server);
  server.ready=Promise.all([originalReady,server.telegramReady]).then(()=>undefined);
  const registerPort=()=>{const address=server.address();if(address?.port)serversByPort.set(String(address.port),server);};

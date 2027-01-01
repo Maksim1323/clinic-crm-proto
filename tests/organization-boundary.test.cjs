@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const identity=require('../src/workflow/identity'),boundary=require('../src/storage/organization-boundary');
+const identity=require('../apps/api/src/workflow/identity'),boundary=require('../apps/api/src/storage/organization-boundary');
 
 test('experimental boundary preserves legacy state and resolves sessions within one organization',async()=>{
  const secret=await identity.passwordHash('password-one');

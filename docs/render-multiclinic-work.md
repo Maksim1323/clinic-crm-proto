@@ -2,7 +2,7 @@
 
 ## Статус: ограниченный tenant storage, не production-ready
 
-Штатный `src/server-bootstrap.js` подключает `tenantStore` только при явном `CRM_STORAGE_MODE=tenant`. Этот режим использует общую PostgreSQL-базу с `crm_tenant` рядом с `clinic_state`, требует `DATABASE_URL` и точный `TENANT_DATABASE_NAME`, выполняет read-only проверку схемы и не создаёт таблицы при запуске. Регистрация клиники/первого управляющего и вход с названием клиники работают в рамках tenant-scoped storage; регистрация не проверяет владение организацией и не является разрешением на публичное использование.
+Штатный `apps/api/src/server-bootstrap.js` подключает `tenantStore` только при явном `CRM_STORAGE_MODE=tenant`. Этот режим использует общую PostgreSQL-базу с `crm_tenant` рядом с `clinic_state`, требует `DATABASE_URL` и точный `TENANT_DATABASE_NAME`, выполняет read-only проверку схемы и не создаёт таблицы при запуске. Регистрация клиники/первого управляющего и вход с названием клиники работают в рамках tenant-scoped storage; регистрация не проверяет владение организацией и не является разрешением на публичное использование.
 
 ## Удалённые Telegram Bot API функции
 

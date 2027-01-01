@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {createServer}=require('./telegram-user-test-support.cjs');
-const integrationSettings=require('../src/workflow/integration-settings');
+const integrationSettings=require('../apps/api/src/workflow/integration-settings');
 const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');
 
 const key='ab'.repeat(32),setup='integration-settings-setup-token-123456';
@@ -98,7 +98,7 @@ test('manager integration screen shows one provider key and preserves other prov
 });
 
 test('integration settings encryption authenticates the payload and preserves blank-field semantics',()=>{
- const keyBuffer=integrationSettings.keyFromEnv(key),current=integrationSettings.fromEnvironment({aiProvider:'gemini',autoEnabled:false,geminiModel:'gemini-2.5-flash'}),config=require('../src/config').readConfig({AI_AUTO_REPLY:'false'});
+ const keyBuffer=integrationSettings.keyFromEnv(key),current=integrationSettings.fromEnvironment({aiProvider:'gemini',autoEnabled:false,geminiModel:'gemini-2.5-flash'}),config=require('../apps/api/src/config').readConfig({AI_AUTO_REPLY:'false'});
  assert.equal(config.autoEnabled,true);assert.equal(integrationSettings.blank().ai.autoReplyEnabled,true);assert.equal(current.ai.autoReplyEnabled,true,'legacy environment false is ignored');
  const legacy={...current,ai:{...current.ai,autoReplyEnabled:false}},legacyEnvelope=integrationSettings.encrypt(legacy,keyBuffer);
  assert.equal(integrationSettings.decrypt(legacyEnvelope,keyBuffer).ai.autoReplyEnabled,true,'legacy encrypted false is normalized on read');assert.equal(integrationSettings.publicSettings(legacy,{encryptionReady:true,source:'crm'}).ai.autoReplyEnabled,true);assert.equal(integrationSettings.toRuntimeConfig(legacy).autoEnabled,true);

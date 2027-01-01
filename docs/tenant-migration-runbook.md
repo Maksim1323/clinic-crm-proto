@@ -2,7 +2,7 @@
 
 ## Статус и граница
 
-В репозитории есть отдельный same-database staging rehearsal: `src/storage/tenant-migration.js` и `scripts/tenant-migration-rehearsal.js`. По умолчанию команда выполняет только read-only dry-run; startup и deploy её не вызывают. Write actions жёстко ограничены базами с суффиксом `stage`, `staging` или `test`, требуют отдельных подтверждений staging и остановки writers. Это не production migration command и не разрешение включать tenant mode.
+В репозитории есть отдельный same-database staging rehearsal: `apps/api/src/storage/tenant-migration.js` и `scripts/tenant-migration-rehearsal.js`. По умолчанию команда выполняет только read-only dry-run; startup и deploy её не вызывают. Write actions жёстко ограничены базами с суффиксом `stage`, `staging` или `test`, требуют отдельных подтверждений staging и остановки writers. Это не production migration command и не разрешение включать tenant mode.
 
 **Репетиция на staging в этой рабочей среде не выполнена:** доступной выделенной PostgreSQL staging-базы и подтверждённого restore сюда не предоставлено. Интеграционный сценарий добавлен, но требует отдельную локальную одноразовую PostgreSQL-базу `crm_tenant_migration_test`. До успешного staging прогона, restore drill и проверки ниже MIG-01 остаётся незакрытой. Для полной приёмки также нужны внешние зависимости OPS-01, TEN-01 и DATA-02. Настоящие медицинские/персональные данные не использовать.
 

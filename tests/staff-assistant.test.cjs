@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');const helper=require('../src/workflow/staff-assistant');
+const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');const helper=require('../apps/api/src/workflow/staff-assistant');
 const key='setup-token-at-least-24-characters',route='/api/assistant/command';
 async function harness(t,override,envOverride={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-assist-')),calls=[];let telegramSent=0;

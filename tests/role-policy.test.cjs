@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {ROLES,can,canAccessTask}=require('../src/workflow/role-policy');
+const {ROLES,can,canAccessTask}=require('../apps/api/src/workflow/role-policy');
 test('draft policy denies unknown roles and actions',()=>{
  assert.deepEqual(ROLES,['administrator','curator','manager','operator']);
  assert.equal(can('unknown','session'),false);assert.equal(can('manager','unknown'),false);assert.equal(can('operator','toString'),false);

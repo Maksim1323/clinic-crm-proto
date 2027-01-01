@@ -19,7 +19,7 @@
     } catch (_) {
       throw new TypeError('Set a valid HTTPS Backend origin in js/config.js.');
     }
-    if (configured.includes('?') || configured.includes('#') || base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash) {
+    if (configured.includes('*') || configured.includes('?') || configured.includes('#') || base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash) {
       throw new TypeError('Set only the HTTPS Backend origin in js/config.js (no path, query, or fragment).');
     }
     return new URL(path, base.origin).toString();

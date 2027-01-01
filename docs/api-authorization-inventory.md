@@ -1,10 +1,10 @@
 # API authorization inventory (SEC-03)
 
-This inventory describes the current implementation in `src/app.js`, `src/workflow/identity.js`, `src/workflow/restricted-role-routes.js`, and tenant stores. It is not a production security approval. The ordinary deployment defaults to the documented `legacy` staff-access profile; the optional `restricted` profile has a separate manager/operator allow-list.
+This inventory describes the current implementation in `apps/api/src/app.js`, `apps/api/src/workflow/identity.js`, `apps/api/src/workflow/restricted-role-routes.js`, and tenant stores. It is not a production security approval. The ordinary deployment defaults to the documented `legacy` staff-access profile; the optional `restricted` profile has a separate manager/operator allow-list.
 
 ## Common boundary
 
-- Static assets and the small liveness/auth-status responses below are public. VK/WhatsApp callbacks verify their provider challenge/signature before processing. Bootstrap is protected by the one-time `ADMIN_TOKEN`; login is intentionally unauthenticated.
+- The Backend does not serve static assets; Cloudflare Pages serves the independent Frontend. Only the small liveness/auth-status responses below are public on the API. VK/WhatsApp callbacks verify their provider challenge/signature before processing. Bootstrap is protected by the one-time `ADMIN_TOKEN`; login is intentionally unauthenticated.
 - Every other `/api/*` request resolves a live bearer session before route body validation or dispatch. Single-clinic mode uses `identity.resolve`; tenant mode resolves organization scope from the server-side session and executes handlers only through `transactByToken`. A client-provided `organization_id`, `clinic_id`, or `tenant_id` never selects storage.
 - Tenant scope is clinic-level for shared CRM resources. Fine-grained personal ownership is enforced where the workflow defines it (operator tasks and assistant proposals).
 - In restricted mode, manager/operator requests are denied by default unless `restricted-role-routes.allowed` permits the exact method/path; route handlers still apply role and resource checks. Unknown routes remain unavailable after authentication.
@@ -13,7 +13,6 @@ This inventory describes the current implementation in `src/app.js`, `src/workfl
 
 | Route | Boundary |
 | --- | --- |
-| `GET /`, `/index.html`, allow-listed CSS/JS/images | Static public assets only. |
 | `GET /health`, `GET /live`, `GET /ready` | Public liveness/readiness; no account or patient data. |
 | `GET /metrics` | Public endpoint path, but requires the configured metrics bearer token; otherwise disabled or 401. |
 | `GET /api/auth/status` | Public setup-status flags; no user, token, or clinic record. |

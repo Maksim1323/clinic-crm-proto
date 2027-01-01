@@ -2,7 +2,7 @@
 // Direct handler tests with synthetic in-memory adapters: no listening server,
 // actual PostgreSQL or external network. This is not a production isolation test.
 const {test}=require('node:test'),assert=require('node:assert/strict'),{Readable}=require('node:stream');
-const {createServer}=require('../src/app');const identity=require('../src/workflow/identity');const manual=require('../src/workflow/manual-records');
+const {createServer}=require('../apps/api/src/app');const identity=require('../apps/api/src/workflow/identity');const manual=require('../apps/api/src/workflow/manual-records');
 function request(server,url,method='GET',data,token='',extraHeaders={}){
  const req=Readable.from(data?[Buffer.from(JSON.stringify(data))]:[]);req.method=method;req.url=url;req.headers={...(token?{authorization:'Bearer '+token}:{}),...extraHeaders};req.socket={remoteAddress:'unit'};
  return new Promise((resolve,reject)=>{const res={status:0,setHeader(){},writeHead(status){this.status=status;},end(body){try{resolve({status:this.status,data:JSON.parse(body)});}catch(e){reject(e);}}};Promise.resolve(server.listeners('request')[0](req,res)).catch(reject);});

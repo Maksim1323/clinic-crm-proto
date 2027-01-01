@@ -3,8 +3,8 @@
 // shape, not PostgreSQL concurrency or production abuse resistance.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {createTenantStore}=require('../src/storage/tenant-store');
-const identity=require('../src/workflow/identity');
+const {createTenantStore}=require('../apps/api/src/storage/tenant-store');
+const identity=require('../apps/api/src/workflow/identity');
 
 function duplicate(constraint){const error=Error('duplicate key');error.code='23505';error.constraint=constraint;return error;}
 function registrationPool({failOn=''}={}){

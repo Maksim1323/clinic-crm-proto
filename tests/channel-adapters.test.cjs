@@ -2,11 +2,11 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto');
-const {readConfig}=require('../src/config');
-const {createVk}=require('../src/integrations/vk');
-const {createWhatsApp}=require('../src/integrations/whatsapp');
-const {createGmail}=require('../src/integrations/gmail');
-const {createMailru}=require('../src/integrations/mailru');
+const {readConfig}=require('../apps/api/src/config');
+const {createVk}=require('../apps/api/src/integrations/vk');
+const {createWhatsApp}=require('../apps/api/src/integrations/whatsapp');
+const {createGmail}=require('../apps/api/src/integrations/gmail');
+const {createMailru}=require('../apps/api/src/integrations/mailru');
 
 function response(data,status=200){return {ok:status>=200&&status<300,status,json:async()=>data};}
 const mime=(headers,body)=>Buffer.from(headers.join('\r\n')+'\r\n\r\n'+body,'utf8');

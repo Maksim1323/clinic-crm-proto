@@ -1,8 +1,8 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const availability=require('../src/workflow/availability');
-const relationalState=require('../src/storage/relational-state');
+const availability=require('../apps/api/src/workflow/availability');
+const relationalState=require('../apps/api/src/storage/relational-state');
 
 const headers=availability.CSV_HEADERS;
 const row=(overrides={})=>({doctor:'Доктор Иванов',service:'Чистка зубов',clinic:'Центр',date:'2026-12-09',start:'09:30',end:'10:00',timezone:'Europe/Berlin',...overrides});

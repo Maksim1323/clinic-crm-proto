@@ -1,8 +1,8 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const identity=require('../src/workflow/identity');
-const migration=require('../src/storage/tenant-migration');
+const identity=require('../apps/api/src/workflow/identity');
+const migration=require('../apps/api/src/storage/tenant-migration');
 const command=require('../scripts/tenant-migration-rehearsal');
 
 const organizationId='org_'+'a'.repeat(32),organizationName='Clinic Alpha';

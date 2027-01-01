@@ -2,7 +2,7 @@
 // Explicit administrator operation. This is NOT run on deploy or by npm start.
 // Never write connection URLs, credentials, or database errors to stdout/stderr.
 const {Pool}=require('pg');
-const {initializeTenantSchema}=require('../src/storage/tenant-store');
+const {initializeTenantSchema}=require('../apps/api/src/storage/tenant-store');
 function databaseName(raw){
  try{
   const url=new URL(raw);if(!['postgres:','postgresql:'].includes(url.protocol)||!url.hostname||url.hash||!/^\/[^/]+$/.test(url.pathname))throw Error();

@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {runTelegram}=require('../src/security/integration-smoke');
+const {runTelegram}=require('../apps/api/src/security/integration-smoke');
 
 class Session{constructor(){this._entities=new Map();}setUpdateState(){}getUpdateState(){return null;}async processEntities(){}}
 class Client{constructor(){this.disconnected=false;this.updates={on(){},catch(){}};}async connect(){}async isUserAuthorized(){return true;}async getMe(){return {id:123,bot:false};}onDisconnect(){}onReconnect(){}async destroy(){this.destroyed=true;}}

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const SCAN_DIRS = ['js', 'scripts', 'src', 'tests'];
+const SCAN_DIRS = ['apps/api/src', 'apps/web/js', 'scripts', 'tests'];
 const EXTENSIONS = new Set(['.js', '.cjs', '.mjs']);
 
 function collectJavaScriptFiles(directory, files = []) {

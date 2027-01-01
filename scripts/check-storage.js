@@ -2,7 +2,7 @@
 // Read-only, consistent snapshot. Never output patient data or connection strings.
 const {Pool}=require('pg');
 const {isDeepStrictEqual}=require('node:util');
-const relational=require('../src/storage/relational-state');
+const relational=require('../apps/api/src/storage/relational-state');
 async function main(){
  if(!process.env.DATABASE_URL){console.error('DATABASE_URL не задан.');process.exitCode=1;return;}
  const pool=new Pool({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:10000,max:1});

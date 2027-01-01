@@ -1,6 +1,6 @@
 'use strict';
 // Multi-channel prototype; storage and workflow still require clinical, privacy and operational review.
-const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const http=require('node:http'),crypto=require('node:crypto');
 const {readConfig}=require('./config');
 const {openTransactionStore}=require('./storage/transaction-store');
 const {createObservability,classifyRequestRoute}=require('./observability/monitor');
@@ -443,7 +443,6 @@ function createServer(options={}) {
   });
   const workerTimers=tenantStore?[]:[setInterval(schedule,2000),setInterval(pollChannels,config.channelPollIntervalMs),setInterval(()=>{if(channelConfigured('telegram')&&telegramUser?.needsStart())startTelegramAccount();},config.channelPollIntervalMs)];workerTimers.forEach(timer=>timer.unref());
   const telegramBootPromise=integrationInitPromise.then(async()=>{schedule();const poll=pollChannels().catch(()=>{}),telegramStart=startTelegramAccount();await Promise.all([poll,telegramStart]);return telegramStart;}).catch(()=>({ok:false}));
-  function files(req,res,pathname){const allowed={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/css/app.css':['css/app.css','text/css; charset=utf-8'],'/images/ai-message.png':['images/ai-message.png','image/png'],'/js/config.js':['js/config.js','text/javascript; charset=utf-8'],'/js/app.js':['js/app.js','text/javascript; charset=utf-8'],'/js/ui-state.js':['js/ui-state.js','text/javascript; charset=utf-8'],'/js/staff-xlsx.js':['js/staff-xlsx.js','text/javascript; charset=utf-8'],'/js/telegram.js':['js/telegram.js','text/javascript; charset=utf-8'],'/js/restricted-role-ui.js':['js/restricted-role-ui.js','text/javascript; charset=utf-8'],'/js/ai-settings-ui.js':['js/ai-settings-ui.js','text/javascript; charset=utf-8'],'/js/integration-settings-ui.js':['js/integration-settings-ui.js','text/javascript; charset=utf-8'],'/js/staff-assistant-ui.js':['js/staff-assistant-ui.js','text/javascript; charset=utf-8'],'/js/external-schedule-ui.js':['js/external-schedule-ui.js','text/javascript; charset=utf-8'],'/js/ui-events.js':['js/ui-events.js','text/javascript; charset=utf-8']};if(!allowed[pathname])return false;const [name,type]=allowed[pathname];fs.readFile(path.join(__dirname,'..',name),(err,content)=>{if(err){fail(res,404,'Файл не найден');return;}res.writeHead(200,{'content-type':type,'cache-control':'no-cache','x-content-type-options':'nosniff'});res.end(content);});return true;}
   const server=http.createServer((req,res)=>observability.runWithCorrelationId(req.headers['x-request-id'],async()=>{
     const startedAt=process.hrtime.bigint();let pathname='/';try{pathname=new URL(req.url,'http://localhost').pathname;}catch(_){}
     const route=classifyRequestRoute(pathname),correlationId=observability.currentCorrelationId();let responseRecorded=false;
@@ -476,7 +475,6 @@ function createServer(options={}) {
         catch(error){observability.log('warn','readiness_check_failed',{storage:tenantStore?'tenant':'legacy',error_type:observability.classifyError(error)});return json(res,503,{status:'not_ready'});}
       }
       await store.ready;
-      if(req.method==='GET'&&files(req,res,pathname))return;
       if(pathname==='/api/vk/callback'){
         if(!channelConfigured('vk'))return fail(res,503,'VK callback не настроен или выключен.');if(req.method!=='POST')return fail(res,405,'Метод не поддерживается');
         const payload=await body(req,256*1024);if(!vk.verifyCallback(payload))return fail(res,403,'Недопустимый callback');

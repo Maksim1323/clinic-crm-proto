@@ -8,4 +8,4 @@ test('booking-change follow-up is ordinary server behavior and needs no MIS or t
  const delivery=await receiveTelegramMessage(root,{peerId:42,messageId:1,text:'Отменить запись'});assert.equal(delivery.status,200);
  const response=await fetch(root+'/api/manual',{headers:{authorization:'Bearer '+auth.token}}),manual=await response.json();assert.equal(manual.tasks.length,1);assert.equal(manual.tasks[0].patientId,'tg_42');assert.equal(manual.tasks[0].source,SOURCE);
 });
-const {SOURCE}=require('../src/workflow/booking-change-task');
+const {SOURCE}=require('../apps/api/src/workflow/booking-change-task');

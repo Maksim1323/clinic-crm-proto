@@ -3,9 +3,9 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
-const {shouldCreateLeadFollowUp,ensureLeadFollowUpTask,SOURCE,SLA_MS}=require('../src/workflow/lead-follow-up-task');
-const {bookingQuestion,trigger}=require('../src/workflow/triage');
-const {SOURCE:BOOKING_SOURCE}=require('../src/workflow/booking-change-task');
+const {shouldCreateLeadFollowUp,ensureLeadFollowUpTask,SOURCE,SLA_MS}=require('../apps/api/src/workflow/lead-follow-up-task');
+const {bookingQuestion,trigger}=require('../apps/api/src/workflow/triage');
+const {SOURCE:BOOKING_SOURCE}=require('../apps/api/src/workflow/booking-change-task');
 
 test('только первое обращение о записи/цене подходит для follow-up; существующая запись передаётся сотруднику',()=>{
  assert.equal(shouldCreateLeadFollowUp(true,'Хочу записаться на чистку'),true);

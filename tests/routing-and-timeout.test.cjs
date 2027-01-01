@@ -1,10 +1,10 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {trigger,aiFailureReason}=require('../src/workflow/triage');
-const {createAI}=require('../src/integrations/ai');
-const {createExternalClient}=require('../src/integrations/http-client');
-const {readConfig}=require('../src/config');
+const {trigger,aiFailureReason}=require('../apps/api/src/workflow/triage');
+const {createAI}=require('../apps/api/src/integrations/ai');
+const {createExternalClient}=require('../apps/api/src/integrations/http-client');
+const {readConfig}=require('../apps/api/src/config');
 
 test('Маршрутизация: обычное приветствие и триггеры для сотрудника',()=>{
   assert.equal(trigger('Здравствуйте!'),null);

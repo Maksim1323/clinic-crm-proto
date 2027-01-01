@@ -5,7 +5,7 @@ const {spawnSync}=require('node:child_process');
 const path=require('node:path');
 
 function start(env){
- return spawnSync(process.execPath,[path.join(__dirname,'..','src','server.js')],{
+ return spawnSync(process.execPath,[path.join(__dirname,'..','apps','api','src','server.js')],{
   encoding:'utf8',
   env:{PATH:process.env.PATH||'',...env}
  });

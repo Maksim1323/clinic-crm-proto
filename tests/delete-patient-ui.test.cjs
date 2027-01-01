@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('./telegram-user-test-support.cjs'),manual=require('../src/workflow/manual-records');
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{JSDOM,ResourceLoader,VirtualConsole}=require('jsdom'),{createServer}=require('./telegram-user-test-support.cjs'),manual=require('../apps/api/src/workflow/manual-records');
 test('Удаление карточек и кнопка смены пароля убраны, карточки и задачи остаются',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-no-delete-')),key='setup-token-at-least-24-characters';const app=createServer({env:{ADMIN_TOKEN:key},dataFile:path.join(dir,'db.json')});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});const root='http://127.0.0.1:'+app.address().port;
  async function req(url,method='GET',data,token){const r=await fetch(root+url,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'content-type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return [r.status,await r.json()];}

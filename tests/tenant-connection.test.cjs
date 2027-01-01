@@ -1,6 +1,6 @@
 'use strict';
 // Startup checks use a query double. This does not test the PostgreSQL catalogs.
-const {test}=require('node:test'),assert=require('node:assert/strict');const {openTenantConnection}=require('../src/storage/tenant-connection');
+const {test}=require('node:test'),assert=require('node:assert/strict');const {openTenantConnection}=require('../apps/api/src/storage/tenant-connection');
 const columns={schema_version:{id:'integer',version:'integer'},organizations:{id:'text',name:'text',payload:'jsonb',revision:'bigint'},logins:{login:'text',organization_id:'text',user_id:'text'},sessions:{token_hash:'text',organization_id:'text',user_id:'text'}};
 function con(table,type,cols,referenced_table=null,referenced_columns=[]){return {table_name:table,contype:type,columns:cols,referenced_schema:referenced_table?'crm_tenant':null,referenced_table,referenced_columns};}
 const constraints=[con('schema_version','p',['id']),con('organizations','p',['id']),con('logins','p',['login']),con('sessions','p',['token_hash']),con('logins','u',['organization_id','user_id']),con('logins','f',['organization_id'],'organizations',['id']),con('sessions','f',['organization_id','user_id'],'logins',['organization_id','user_id'])];

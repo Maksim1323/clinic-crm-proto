@@ -3,8 +3,13 @@
   "version": "0.3.0",
   "private": true,
   "description": "Прототип CRM с многоканальным inbox и ответами сотрудников",
+  "workspaces": [
+    "apps/api"
+  ],
   "scripts": {
-    "start": "node src/server.js",
+    "start": "npm run start --workspace @clinic-crm/api",
+    "dev:web": "node scripts/dev-web.cjs",
+    "build:web": "node scripts/build-pages.cjs",
     "test": "node scripts/test-suites.cjs full",
     "test:unit": "node scripts/test-suites.cjs unit",
     "check:syntax": "node scripts/check-syntax.cjs",
@@ -21,13 +26,5 @@
   },
   "devDependencies": {
     "jsdom": "26.1.0"
-  },
-  "dependencies": {
-    "imapflow": "2.12.2",
-    "mailparser": "3.15.13",
-    "nodemailer": "10.6.5",
-    "pg": "^8.23.1",
-    "teleproto": "1.237.1",
-    "undici": "^6.29.1"
   }
 }

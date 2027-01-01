@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const identity=require('../src/workflow/identity');
-const {createRuntimeServer}=require('../src/server-bootstrap');
+const identity=require('../apps/api/src/workflow/identity');
+const {createRuntimeServer}=require('../apps/api/src/server-bootstrap');
 
 function fixture(){
  const state={updates:[],conversations:{},sends:{},jobs:[]};

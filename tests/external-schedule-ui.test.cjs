@@ -2,7 +2,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {JSDOM,ResourceLoader,VirtualConsole}=require('jsdom');
 const {createServer}=require('./telegram-user-test-support.cjs');
-const scheduleApi=require('../src/integrations/external-schedule');
+const scheduleApi=require('../apps/api/src/integrations/external-schedule');
 
 function fakeExternalApi(){
  const catalog=scheduleApi.catalogForClient(),days=Array.from({length:23},(_,index)=>{const date=new Date(Date.UTC(2026,11,8+index)).toISOString().slice(0,10),closed=new Date(date+'T00:00:00.000Z').getUTCDay()===0;return {date,closed,staff:closed?[]:catalog.employees.map((employee,staffIndex)=>({id:employee.id,break:{start:staffIndex%2?780:720,end:(staffIndex%2?780:720)+60},visits:[]}))};});

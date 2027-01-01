@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {preview,counts}=require('../src/storage/tenant-migration-preview');
+const {preview,counts}=require('../apps/api/src/storage/tenant-migration-preview');
 
 test('rehearsal copies complete state into first organization without changing source',()=>{
  const original={updates:[4],conversations:{'42':{id:'42',messages:[{text:'synthetic'}]}},sends:{x:{status:'unknown'}},jobs:[{id:'pending'}],staffUsers:{u:{password:{hash:'fake'},preferences:{a:false}}},staffSessions:{h:{userId:'u'}},staffPasswordVault:{entries:{u:{data:'cipher'}}},manualPatients:{p:{note:'test'}},manualTasks:{t:{id:'t'}},audit:[{action:'x'}],unknownFeature:{nested:[null,{value:5}]}};

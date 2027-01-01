@@ -4,10 +4,10 @@ const assert = require('node:assert/strict');
 const {X509Certificate} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const {createGigachatFetch} = require('../src/integrations/gigachat-transport');
+const {createGigachatFetch} = require('../apps/api/src/integrations/gigachat-transport');
 
 test('Публичный корневой сертификат Госуслуг: отпечаток и срок',()=>{
-  const certificate = new X509Certificate(fs.readFileSync(path.join(__dirname,'../certs/russian-trusted-root-ca.pem')));
+  const certificate = new X509Certificate(fs.readFileSync(path.join(__dirname,'../apps/api/certs/russian-trusted-root-ca.pem')));
   assert.equal(certificate.fingerprint256,'D2:6D:2D:02:31:B7:C3:9F:92:CC:73:85:12:BA:54:10:35:19:E4:40:5D:68:B5:BD:70:3E:97:88:CA:8E:CF:31');
   assert.equal(certificate.ca,true);assert.ok(Date.parse(certificate.validTo)>Date.now());
 });

@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {readiness,readyToEnable}=require('../src/workflow/restricted-role-routes');
+const {readiness,readyToEnable}=require('../apps/api/src/workflow/restricted-role-routes');
 const manager='u_'+'a'.repeat(32),staff='u_'+'b'.repeat(32);
 const state=()=>({staffUsers:{[manager]:{id:manager,role:'manager',active:true},[staff]:{id:staff,role:'operator',active:true}},manualTasks:{},manualPatients:{},conversations:{}});
 test('restricted role rollout allows a clean store or a fresh install',()=>{

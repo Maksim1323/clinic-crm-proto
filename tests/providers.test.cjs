@@ -1,10 +1,10 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {readConfig} = require('../src/config');
-const {createAI} = require('../src/integrations/ai');
-const {createExternalClient} = require('../src/integrations/http-client');
-const {aiFailureReason} = require('../src/workflow/triage');
+const {readConfig} = require('../apps/api/src/config');
+const {createAI} = require('../apps/api/src/integrations/ai');
+const {createExternalClient} = require('../apps/api/src/integrations/http-client');
+const {aiFailureReason} = require('../apps/api/src/workflow/triage');
 const decision = {action:'reply',reply:'Здравствуйте!',reason:'',summary:''};
 const ok = data => ({ok:true,status:200,json:async()=>data});
 
@@ -59,7 +59,7 @@ test('Ошибки и некорректный JSON передаются без 
 });
 
 test('Gemini, GigaChat и OpenAI получают неизменяемые правила и подтверждённые настройки клиники',async()=>{
- const base=require('../src/workflow/ai-settings').DEFAULTS,clinic=structuredClone(base);clinic.style='formal';clinic.facts={name:'Клиника Пример',address:'Москва, улица Примерная, 1',phone:'+7 900 000-00-00',hours:'Пн–пт 09:00–18:00'};clinic.factsConfirmed=true;
+ const base=require('../apps/api/src/workflow/ai-settings').DEFAULTS,clinic=structuredClone(base);clinic.style='formal';clinic.facts={name:'Клиника Пример',address:'Москва, улица Примерная, 1',phone:'+7 900 000-00-00',hours:'Пн–пт 09:00–18:00'};clinic.factsConfirmed=true;
  for(const provider of ['gemini','gigachat','openai']){
   const prompts=[];const fetch=async(url,opt)=>{
    if(url.includes('/oauth'))return ok({access_token:'token',expires_at:Date.now()+1800000});

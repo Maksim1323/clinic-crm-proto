@@ -3,10 +3,10 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {Pool}=require('pg');
-const {openTransactionStore}=require('../src/storage/transaction-store');
-const {initializeTenantSchema,createTenantStore}=require('../src/storage/tenant-store');
-const identity=require('../src/workflow/identity');
-const migration=require('../src/storage/tenant-migration');
+const {openTransactionStore}=require('../apps/api/src/storage/transaction-store');
+const {initializeTenantSchema,createTenantStore}=require('../apps/api/src/storage/tenant-store');
+const identity=require('../apps/api/src/workflow/identity');
+const migration=require('../apps/api/src/storage/tenant-migration');
 
 const url=process.env.TEST_TENANT_MIGRATION_DATABASE_URL;
 function databaseName(value){return decodeURIComponent(new URL(value).pathname.slice(1));}

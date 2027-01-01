@@ -1,7 +1,7 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {aiFailureReason} = require('../src/workflow/triage');
+const {aiFailureReason} = require('../apps/api/src/workflow/triage');
 
 test('Диагностика Gemini показывает статус без исходного ответа и секретов', () => {
   const e = Object.assign(new Error('secret_key_and_patient_data'), {status:429});

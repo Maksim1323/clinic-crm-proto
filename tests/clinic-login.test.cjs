@@ -2,7 +2,7 @@
 // No listening server or database: requests are dispatched to the handler and
 // state is synthetic. This does not demonstrate multi-clinic isolation.
 const {test}=require('node:test'),assert=require('node:assert/strict'),{Readable}=require('node:stream'),fs=require('node:fs'),path=require('node:path'),{JSDOM}=require('jsdom');
-const identity=require('../src/workflow/identity'),clinic=require('../src/workflow/clinic-login'),{createServer}=require('./telegram-user-test-support.cjs');
+const identity=require('../apps/api/src/workflow/identity'),clinic=require('../apps/api/src/workflow/clinic-login'),{createServer}=require('./telegram-user-test-support.cjs');
 test('legacy clinic name is checked when provided and supports old API clients',()=>{
  assert.equal(clinic.clinicName({}),'Клиника');assert(clinic.matchesLegacy('  КЛИНИКА  ','Клиника'));assert(!clinic.matchesLegacy('Другая','Клиника'));assert(!clinic.matchesLegacy('', 'Клиника'));assert(!clinic.matchesLegacy(null,'Клиника'));assert(clinic.matchesLegacy(undefined,'Клиника'));assert.throws(()=>clinic.clinicName({CRM_CLINIC_NAME:'\n'}),/invalid_clinic_name/);
 });
@@ -21,7 +21,7 @@ test('legacy API checks a supplied clinic name without changing existing session
  }finally{server.emit('close');}
 });
 test('login UI shows clinic field, requires it and sends it to server',async()=>{
- const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),config=fs.readFileSync(path.join(__dirname,'../js/config.js'),'utf8'),script=fs.readFileSync(path.join(__dirname,'../js/telegram.js'),'utf8'),dom=new JSDOM(html,{url:'https://crm.invalid/',runScripts:'outside-only'}),w=dom.window,d=w.document,requests=[];
+ const html=fs.readFileSync(path.join(__dirname,'../apps/web/index.html'),'utf8'),config=fs.readFileSync(path.join(__dirname,'../apps/web/js/config.js'),'utf8'),script=fs.readFileSync(path.join(__dirname,'../apps/web/js/telegram.js'),'utf8'),dom=new JSDOM(html,{url:'https://crm.invalid/',runScripts:'outside-only'}),w=dom.window,d=w.document,requests=[];
  w.crmUiState={clear(){}};w.crmClearManual=()=>{};w.fetch=async(url,options)=>{requests.push({url,options});return {ok:true,status:200,json:async()=>url==='/api/auth/status'?{configured:true,legacyClinicName:'Север'}:{error:'Неверная клиника, логин или пароль.'},...(url==='/api/auth/login'?{ok:false,status:401}:{})};};
  try{
   w.eval(config);w.eval(script);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(d.getElementById('legacy-clinic-wrap').style.display,'');assert.equal(d.getElementById('crm-login-clinic').value,'Север');
@@ -30,7 +30,7 @@ test('login UI shows clinic field, requires it and sends it to server',async()=>
  }finally{dom.window.close();}
 });
 test('tenant login UI requires the clinic without preselecting one',async()=>{
- const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),config=fs.readFileSync(path.join(__dirname,'../js/config.js'),'utf8'),script=fs.readFileSync(path.join(__dirname,'../js/telegram.js'),'utf8'),dom=new JSDOM(html,{url:'https://crm.invalid/',runScripts:'outside-only'}),w=dom.window,d=w.document,requests=[];
+ const html=fs.readFileSync(path.join(__dirname,'../apps/web/index.html'),'utf8'),config=fs.readFileSync(path.join(__dirname,'../apps/web/js/config.js'),'utf8'),script=fs.readFileSync(path.join(__dirname,'../apps/web/js/telegram.js'),'utf8'),dom=new JSDOM(html,{url:'https://crm.invalid/',runScripts:'outside-only'}),w=dom.window,d=w.document,requests=[];
  w.crmUiState={clear(){}};w.crmClearManual=()=>{};w.fetch=async(url,options)=>{requests.push({url,options});return {ok:url!=='/api/auth/login',status:url==='/api/auth/login'?401:200,json:async()=>url==='/api/auth/status'?{configured:true,clinicNameRequired:true}:{error:'Неверный вход'}};};
  try{w.eval(config);w.eval(script);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(d.getElementById('legacy-clinic-wrap').style.display,'');assert.equal(d.getElementById('crm-login-clinic').value,'');
  d.getElementById('crm-login-username').value='manager';d.getElementById('crm-login-password').value='example-password';await w.tgLogin();assert.match(d.getElementById('crm-login-error').textContent,/клиники/i);
@@ -38,7 +38,7 @@ test('tenant login UI requires the clinic without preselecting one',async()=>{
  }finally{dom.window.close();}
 });
 test('tenant registration UI sends clinic and first-manager credentials only when server advertises signup',async()=>{
- const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),config=fs.readFileSync(path.join(__dirname,'../js/config.js'),'utf8'),script=fs.readFileSync(path.join(__dirname,'../js/telegram.js'),'utf8'),dom=new JSDOM(html,{url:'https://crm.invalid/',runScripts:'outside-only'}),w=dom.window,d=w.document,requests=[];
+ const html=fs.readFileSync(path.join(__dirname,'../apps/web/index.html'),'utf8'),config=fs.readFileSync(path.join(__dirname,'../apps/web/js/config.js'),'utf8'),script=fs.readFileSync(path.join(__dirname,'../apps/web/js/telegram.js'),'utf8'),dom=new JSDOM(html,{url:'https://crm.invalid/',runScripts:'outside-only'}),w=dom.window,d=w.document,requests=[];
  w.crmUiState={clear(){}};w.crmClearManual=()=>{};w.fetch=async(url,options)=>{requests.push({url,options});if(url==='/api/auth/status')return {ok:true,status:200,json:async()=>({configured:true,clinicNameRequired:true,registrationAvailable:true})};return {ok:false,status:409,json:async()=>({error:'Такой логин уже занят.'})};};
  try{w.eval(config);w.eval(script);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(d.getElementById('crm-register-toggle').hidden,false);w.crmToggleRegistration();assert.equal(d.getElementById('tg-login-title').textContent,'Регистрация клиники');assert.notEqual(d.getElementById('registration-clinic-wrap').style.display,'none');assert.notEqual(d.getElementById('bootstrap-name-wrap').style.display,'none');
  d.getElementById('crm-register-clinic').value='Новая клиника';d.getElementById('crm-login-name').value='Первый управляющий';d.getElementById('crm-login-username').value='first_manager';d.getElementById('crm-login-password').value='strong-password';await w.tgLogin();const call=requests.find(x=>x.url==='/api/auth/register');assert(call);assert.deepEqual(JSON.parse(call.options.body),{login:'first_manager',password:'strong-password',name:'Первый управляющий',organizationName:'Новая клиника'});assert(!requests.some(x=>x.url==='/api/auth/login'));assert.equal(d.getElementById('crm-login-password').value,'');assert.match(d.getElementById('crm-login-error').textContent,/логин уже занят/i);for(let i=0;i<100&&requests.filter(x=>x.url==='/api/auth/status').length<2;i++)await new Promise(resolve=>setTimeout(resolve,1));await new Promise(resolve=>setTimeout(resolve,0));

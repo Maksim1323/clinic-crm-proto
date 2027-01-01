@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');const {DEFAULTS}=require('../src/workflow/ai-settings');
+const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');const {DEFAULTS}=require('../apps/api/src/workflow/ai-settings');
 const setup='setup-token-at-least-24-characters';
 async function harness(t,mockOverride){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-ai-settings-')),sent=[],prompts=[];

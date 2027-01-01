@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const scheduleApi=require('../src/integrations/external-schedule');
+const scheduleApi=require('../apps/api/src/integrations/external-schedule');
 
 const BASE=scheduleApi.SCHEDULE_API_URL;
 const input=(overrides={})=>({date:'2026-12-08',employeeId:'e01',start:540,si:0,ui:0,...overrides});

@@ -4,8 +4,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {createAiWorkerPool}=require('../src/workflow/ai-worker-pool');
-const {readConfig}=require('../src/config');
+const {createAiWorkerPool}=require('../apps/api/src/workflow/ai-worker-pool');
+const {readConfig}=require('../apps/api/src/config');
 const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 
 function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}

@@ -1,8 +1,8 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {createTelegramUser,normalizeIncomingUpdate,normalizeUpdateState,normalizeEntityRow}=require('../src/integrations/telegram-user');
-const {split,join}=require('../src/storage/relational-state');
+const {createTelegramUser,normalizeIncomingUpdate,normalizeUpdateState,normalizeEntityRow}=require('../apps/api/src/integrations/telegram-user');
+const {split,join}=require('../apps/api/src/storage/relational-state');
 
 const credentials={telegramApiId:'123456',telegramApiHash:'a'.repeat(32),telegramSession:'1'+'b'.repeat(64)};
 class FakeSession{

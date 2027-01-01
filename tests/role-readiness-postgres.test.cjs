@@ -1,5 +1,5 @@
 'use strict';
-const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{spawnSync}=require('node:child_process'),{openTransactionStore}=require('../src/storage/transaction-store');
+const {test}=require('node:test'),assert=require('node:assert/strict'),{Pool}=require('pg'),{spawnSync}=require('node:child_process'),{openTransactionStore}=require('../apps/api/src/storage/transaction-store');
 const url=process.env.TEST_ROLE_READINESS_DATABASE_URL;
 test('role rollout inventory counts only and never writes or prints patient records',{skip:!url},async t=>{
  assert.equal(new URL(url).href,'postgresql://user@127.0.0.1:55439/crm_role_readiness_test');const pool=new Pool({connectionString:url});t.after(()=>pool.end());const before=(await pool.query("SELECT to_regclass('public.clinic_state') existing,to_regnamespace('crm_v2') schema")).rows[0];assert.equal(before.existing,null);assert.equal(before.schema,null);

@@ -2,7 +2,7 @@
 // Explicit staging-only administrator command. Never run on deploy/startup.
 // Write actions also require an operator attesting to a complete writer freeze.
 const {Pool}=require('pg');
-const migration=require('../src/storage/tenant-migration');
+const migration=require('../apps/api/src/storage/tenant-migration');
 const STAGING_CONFIRM='I_CONFIRM_THIS_IS_A_DISPOSABLE_STAGING_DATABASE';
 const FREEZE_CONFIRM='ALL_APP_AND_WORKER_WRITERS_STOPPED';
 const ACTION_CONFIRM=Object.freeze({

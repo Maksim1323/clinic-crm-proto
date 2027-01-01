@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const identity=require('../src/workflow/identity'),{createServer}=require('../src/app');
+const identity=require('../apps/api/src/workflow/identity'),{createServer}=require('../apps/api/src/app');
 const env={CRM_STAFF_ACCESS_MODE:'restricted',CRM_STAFF_PASSWORD_MODE:'hash-only',AI_AUTO_REPLY:'false'};
 async function fixture(){
  const state={updates:[],conversations:{},sends:{},jobs:[]};

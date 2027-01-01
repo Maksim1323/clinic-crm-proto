@@ -1,31 +1,30 @@
-# Статическая публикация Frontend в Cloudflare Pages
+# Статический Frontend в Cloudflare Pages
 
-`cloudflare-pages/` — статическая копия только ресурсов, необходимых текущему UI. Backend и PostgreSQL остаются отдельными сервисами. Деплой и обращения к production/staging в рамках подготовки не выполнялись.
+Единственный исходный пакет Pages находится в `apps/web/`. Это статические HTML/CSS/JS и `_headers`; в каталоге нет Backend, server filesystem, npm runtime dependencies, сертификатов, базы данных или секретов. Ранее синхронизируемая копия `cloudflare-pages/` удалена, поэтому UI-компоненты больше не поддерживаются в двух местах.
 
-## Параметры Cloudflare Pages
+## Настройки проекта Pages
+
+В Cloudflare Pages укажите:
 
 - **Framework preset:** `None`
-- **Root directory:** `cloudflare-pages`
-- **Build command:** пусто
-- **Build output directory:** `.`
+- **Root directory:** `apps/web`
+- **Build command:** `node ../../scripts/build-pages.cjs`
+- **Build output directory:** `dist`
+- **Build environment variable:** `CRM_API_BASE_URL`
 
-Каталог Pages не содержит Backend, `.env`, базу, секреты интеграций или package runtime. UI-файлы копируются из корня; `cloudflare-pages/js/config.js` — отдельная deployment-настройка, где может отличаться только `apiBaseUrl`. Локальный `js/config.js` оставляйте пустым для same-origin-разработки. `npm run check:pages` проверяет синхронность логики, выбранные файлы и совпадение Pages API origin с CSP.
+`CRM_API_BASE_URL` должен быть точным HTTPS-origin независимого API (только `https://` и host, без учётных данных, пути, query, fragment, wildcard или завершающего `/api`). Значение публичное: скрипт сборки вставляет его в `dist/js/config.js` и добавляет ровно этот origin к `connect-src` в собранном `_headers`. Секреты в эту переменную не помещаются. Пустой или некорректный origin останавливает сборку; готовый Pages сайт не будет молча запрашивать API по своему домену.
 
-## Настроить до подключения отдельного Backend
+Реальный Backend origin намеренно не задан: используйте адрес только после создания и отдельного согласования API-сервиса. Не копируйте API URL в исходный `apps/web/js/config.js`, CSP вручную не расширяйте и не добавляйте URL/ключи в Git. В локальной исходной конфигурации `apiBaseUrl` остаётся пустым и означает same-origin для тестового/локального harness.
 
-Публичный адрес Backend намеренно не задан. До публикации задайте его в двух местах, используя **точный HTTPS origin** вашего Backend (только схема и host/port, без `/api`, пути, query, fragment и учётных данных):
+## CORS и безопасность браузера
 
-1. В `cloudflare-pages/js/config.js` заполните `apiBaseUrl`. Пустое значение оставляет запросы same-origin и предназначено для существующей локальной разработки; Pages на отдельном домене так работать не будет.
-2. В `cloudflare-pages/_headers` добавьте тот же origin к источникам `connect-src` в CSP. Не заменяйте его на `https:` и не используйте `*` или маску.
-3. На Backend задайте `CRM_CORS_ALLOWED_ORIGINS` точным HTTPS origin Pages-сайта (например, его конкретный `pages.dev` host или назначенный custom domain — не шаблон). Для нескольких явно разрешённых сайтов используйте запятые. Изменение действует только после отдельного обновления конфигурации Backend.
+Pages выполняет прямые cross-origin вызовы к API; он не является proxy. На Backend задайте `CRM_CORS_ALLOWED_ORIGINS` точным HTTPS-origin Pages (с конкретным `pages.dev` host или собственным доменом после его назначения). Backend принимает preflight только для перечисленных origin, методов `GET, POST, PUT, DELETE` и заголовков `Authorization, Content-Type`. Cookies и `Access-Control-Allow-Credentials` не используются. Не разрешайте `*`, `*.pages.dev`, широкий `https:` или случайные preview-домены. Существующие bearer-сессии и проверки ролей остаются обязательными.
 
-Backend отвечает на preflight только для exact origins из allowlist, разрешая необходимые методы `GET, POST, PUT, DELETE` и заголовки `Authorization, Content-Type`. Cookie/credentialed CORS не включён; `Access-Control-Allow-Credentials` и wildcard origin не выдаются. API bearer-аутентификация и серверные проверки прав остаются обязательными и не меняются. Если Pages preview использует другой origin, его можно добавить только отдельной явной записью после согласования; не разрешайте wildcard `*.pages.dev`.
+CSP исходника содержит только `connect-src 'self'`; build добавляет только настроенный API origin. `script-src 'self'`, `script-src-attr 'none'`, ограничения объектов/base/form, nosniff, Referrer-Policy и Permissions-Policy сохраняются. Секреты интеграций и пациентские данные не попадают в Pages artifact.
 
-В браузере bearer-токен сохраняется в `sessionStorage` текущего Frontend origin, не в cookie и не в Pages-конфигурации. Другие черновики интерфейса также используют `sessionStorage`; `localStorage` читается только для совместимого импорта старых локальных карточек/задач и не является серверной аутентификацией. Не помещайте секреты провайдеров, пароли, токены Backend или данные пациентов в `js/config.js`.
+## Проверки
 
-## Проверки и ограничения
-
-- `npm run check:pages` проверяет, что Pages содержит только ожидаемую статическую выборку и что копии совпадают с исходниками.
-- `npm run check:syntax`, `npm run test:unit` и `npm run test:providers` запускаются локально; тесты API/CORS работают с синтетической конфигурацией и локальными временными данными.
-- Отдельный Frontend origin требует фактически настроенных CSP и CORS на обоих сервисах. Пока реальный hostname не задан и Backend не обновлён, cross-origin сценарий намеренно не считается готовым.
-- До получения разрешения не выполнять деплой, не проверять production/staging API и не подключать реальную БД. Эта подготовка сама по себе не является аудитом соответствия медицинским или регуляторным требованиям.
+- `npm run check:pages` проверяет точный allowlist статических исходников, ссылки HTML и базовую CSP.
+- `npm run build:web` использует тот же сборщик из корня и требует `CRM_API_BASE_URL`.
+- Тесты сборки проверяют, что конфигурация и CSP получают один exact origin, а package.json, `.env` и PEM-файлы не попадают в artifact.
+- Никакой Pages deployment или production/staging API-запрос в рамках подготовки не выполнялся. Полная карта Render/Aiven и оставшиеся DB prerequisites — в [deployment.md](deployment.md).

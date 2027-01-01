@@ -3,7 +3,7 @@
 // Adds crm_tenant alongside the existing legacy tables, not a new database.
 const {Pool}=require('pg');
 const {databaseName}=require('./prepare-tenant-db');
-const {initializeTenantSchema}=require('../src/storage/tenant-store');
+const {initializeTenantSchema}=require('../apps/api/src/storage/tenant-store');
 async function prepareSharedTenantSchema(env,dependencies={}){
  if(env.TENANT_PREPARE_CONFIRM!=='PREPARE_SHARED_TENANT_SCHEMA_V1')throw Error('confirmation_required');
  const name=databaseName(env.DATABASE_URL);

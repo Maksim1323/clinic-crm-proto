@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createServer}=require('./telegram-user-test-support.cjs');
-const scheduleApi=require('../src/integrations/external-schedule');
+const scheduleApi=require('../apps/api/src/integrations/external-schedule');
 
 const initialSchedule=()=>{
  const catalog=scheduleApi.catalogForClient(),days=Array.from({length:23},(_,index)=>{

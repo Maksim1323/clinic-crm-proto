@@ -3,8 +3,8 @@
 // It neither migrates the database nor enables organizations in the application.
 const {Pool}=require('pg');
 const {isDeepStrictEqual}=require('node:util');
-const relational=require('../src/storage/relational-state');
-const {preview,counts}=require('../src/storage/tenant-migration-preview');
+const relational=require('../apps/api/src/storage/relational-state');
+const {preview,counts}=require('../apps/api/src/storage/tenant-migration-preview');
 async function main(){
  if(!process.env.DATABASE_URL){console.error('DATABASE_URL не задан.');process.exitCode=1;return;}
  const pool=new Pool({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:10000,max:1});

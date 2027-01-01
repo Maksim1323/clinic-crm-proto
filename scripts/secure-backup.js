@@ -4,8 +4,8 @@
 const fs = require('node:fs');
 const { Pool } = require('pg');
 const { isDeepStrictEqual } = require('node:util');
-const backup = require('../src/security/backup');
-const relational = require('../src/storage/relational-state');
+const backup = require('../apps/api/src/security/backup');
+const relational = require('../apps/api/src/storage/relational-state');
 
 function args(argv) {
   const [command, ...rest] = argv;

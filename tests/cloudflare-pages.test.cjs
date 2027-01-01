@@ -6,25 +6,54 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { readConfig } = require('../src/config');
-const { check } = require('../scripts/check-cloudflare-pages.cjs');
+const { readConfig } = require('../apps/api/src/config');
+const { check, listFiles } = require('../scripts/check-cloudflare-pages.cjs');
+const { build } = require('../scripts/build-pages.cjs');
 const { createServer } = require('./telegram-user-test-support.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 
-test('Cloudflare Pages package mirrors only the checked static Frontend allowlist', () => {
+test('Cloudflare Pages source is one allow-listed static Frontend with a same-origin local default', () => {
   const result = check();
   assert.equal(result.assets, 14);
   assert.equal(result.files, 15);
-  const headers = fs.readFileSync(path.join(ROOT, 'cloudflare-pages', '_headers'), 'utf8');
+  const headers = fs.readFileSync(path.join(ROOT, 'apps', 'web', '_headers'), 'utf8');
   assert.match(headers, /X-Content-Type-Options:\s*nosniff/i);
   assert.match(headers, /script-src 'self'/);
   assert.match(headers, /script-src-attr 'none'/);
+  assert.match(headers, /connect-src 'self'/);
   assert.doesNotMatch(headers, /connect-src[^;]*\s(?:https?:|\*)/i);
 });
 
+test('Pages build injects only a validated public Backend origin into config and CSP', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-pages-build-'));
+  const outputDirectory = path.join(directory, 'dist');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const result = build({ apiBaseUrl: 'https://api.example.test', outputDirectory });
+  assert.equal(result.apiOrigin, 'https://api.example.test');
+  assert.equal(result.files, 15);
+  assert.equal(listFiles(outputDirectory).length, 15);
+
+  const config = fs.readFileSync(path.join(outputDirectory, 'js', 'config.js'), 'utf8');
+  const window = {};
+  vm.runInNewContext(config, { window, URL });
+  assert.equal(window.CRM_CONFIG.apiBaseUrl, 'https://api.example.test');
+  assert.equal(window.crmApiUrl('/api/auth/status'), 'https://api.example.test/api/auth/status');
+
+  const headers = fs.readFileSync(path.join(outputDirectory, '_headers'), 'utf8');
+  const csp = headers.match(/^\s{2}Content-Security-Policy:\s*(.+)$/mi)?.[1] || '';
+  assert.match(csp, /connect-src 'self' https:\/\/api\.example\.test(?:;|\s|$)/);
+  assert.doesNotMatch(csp, /connect-src[^;]*\s(?:https?:|\*|https:|http:)(?:\s|;|$)/i);
+  assert(!listFiles(outputDirectory).some(file => /(?:^|\/)(?:\.env|package\.json|.*\.pem)$/.test(file)));
+
+  for (const apiBaseUrl of ['', 'http://api.example.test', 'https://api.example.test/api', 'https://*.example.test', 'https://user:pass@api.example.test']) {
+    assert.throws(() => build({ apiBaseUrl, outputDirectory: path.join(directory, 'invalid-output') }), /CRM_API_BASE_URL|pages_output/);
+  }
+});
+
 test('Frontend API URL uses same-origin by default and validates a configured HTTPS origin', () => {
-  const source = fs.readFileSync(path.join(ROOT, 'js', 'config.js'), 'utf8');
+  const source = fs.readFileSync(path.join(ROOT, 'apps', 'web', 'js', 'config.js'), 'utf8');
   function load(base) {
     const code = source.replace("const apiBaseUrl = '';", `const apiBaseUrl = ${JSON.stringify(base)};`);
     assert.notEqual(code, source, 'test override replaces the default setting');

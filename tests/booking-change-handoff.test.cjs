@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {ensureBookingChangeTask,SOURCE}=require('../src/workflow/booking-change-task'),{trigger}=require('../src/workflow/triage'),{createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
+const {ensureBookingChangeTask,SOURCE}=require('../apps/api/src/workflow/booking-change-task'),{trigger}=require('../apps/api/src/workflow/triage'),{createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 test('follow-up task is idempotent, scoped to the chat, and does not invent a visit',()=>{
  const state={conversations:{'42':{id:'42'},'43':{id:'43'}},staffUsers:{},manualTasks:{}};const a=ensureBookingChangeTask(state,state.conversations['42']);assert.equal(ensureBookingChangeTask(state,state.conversations['42']),a);const b=ensureBookingChangeTask(state,state.conversations['43']);assert.notEqual(a,b);assert.equal(state.manualTasks[a].patientId,'tg_42');assert.equal(state.manualTasks[a].source,SOURCE);assert.equal(state.manualTasks[a].dueAt,null);assert.equal(state.manualTasks[a].assigneeUserId,'');state.manualTasks[a].done=true;assert.notEqual(ensureBookingChangeTask(state,state.conversations['42']),a);
- const {bookingQuestion}=require('../src/workflow/triage');for(const text of ['Перенесите мою запись','Отмените приём','хочу сдвинуть визит','запись нужно перенести'])assert.equal(bookingQuestion(text),true,text);
+ const {bookingQuestion}=require('../apps/api/src/workflow/triage');for(const text of ['Перенесите мою запись','Отмените приём','хочу сдвинуть визит','запись нужно перенести'])assert.equal(bookingQuestion(text),true,text);
 });
 test('ordinary startup routes a request to change a booking into a staff task without pretending it happened',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'crm-booking-change-')),file=path.join(dir,'state.json');const app=createServer({env:{ADMIN_TOKEN:'setup-token-at-least-24-characters',AI_AUTO_REPLY:'false'},dataFile:file,fetch:async()=>{throw Error('unexpected network');}});await app.ready;await new Promise(r=>app.listen(0,'127.0.0.1',r));t.after(()=>{app.close();fs.rmSync(dir,{recursive:true,force:true});});const root='http://127.0.0.1:'+app.address().port;
@@ -14,5 +14,5 @@ test('ordinary startup routes a request to change a booking into a staff task wi
  assert.equal((await call('/api/telegram/conversations/42/take','POST',{},token)).status,200);assert.equal((await inbound(12,'У меня болит зуб, отмените запись')).status,200);state=(await call('/api/manual','GET',null,token)).data;chat=(await call('/api/telegram/conversations/42','GET',null,token)).data;assert.equal(chat.mode,'assigned');assert.equal(state.tasks.length,1);assert.equal(chat.messages.length,3);
 });
 test('booking question detection remains independent of higher-priority triage',()=>{
- const {bookingQuestion}=require('../src/workflow/triage');assert(bookingQuestion('Болит зуб, отмените запись'));assert.equal(trigger('Болит зуб, отмените запись'),'Медицинский вопрос — нужен специалист');assert(bookingQuestion('Я уже записан'));assert.equal(bookingQuestion('Хочу записаться на прием'),false);
+ const {bookingQuestion}=require('../apps/api/src/workflow/triage');assert(bookingQuestion('Болит зуб, отмените запись'));assert.equal(trigger('Болит зуб, отмените запись'),'Медицинский вопрос — нужен специалист');assert(bookingQuestion('Я уже записан'));assert.equal(bookingQuestion('Хочу записаться на прием'),false);
 });

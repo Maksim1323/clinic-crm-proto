@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {apply,migrations,checksum}=require('../src/storage/schema-migrations');
+const {apply,migrations,checksum}=require('../apps/api/src/storage/schema-migrations');
 
 function fakeClient({rows=[],completeObjects=true}={}){
  const state={migrations:rows.map(row=>({...row})),statements:[],createdTable:false,completeObjects};

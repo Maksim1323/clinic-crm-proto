@@ -1,12 +1,12 @@
 # Этап 1: безопасная подготовка tenant-хранилища
 
-**Статус: частично реализовано, не готово к публичной эксплуатации.** `src/server-bootstrap.js` подключает tenant connection только при явном `CRM_STORAGE_MODE=tenant`; запуск не создаёт DDL и не переносит данные. Текущий вариант использует общую существующую PostgreSQL-базу с `crm_tenant` рядом с `clinic_state`, как описано в [плане общей базы](shared-database-plan.md). Самостоятельная регистрация не подтверждает владение клиникой.
+**Статус: частично реализовано, не готово к публичной эксплуатации.** `apps/api/src/server-bootstrap.js` подключает tenant connection только при явном `CRM_STORAGE_MODE=tenant`; запуск не создаёт DDL и не переносит данные. Текущий вариант использует общую существующую PostgreSQL-базу с `crm_tenant` рядом с `clinic_state`, как описано в [плане общей базы](shared-database-plan.md). Самостоятельная регистрация не подтверждает владение клиникой.
 
 ## Сохраняющиеся компоненты
 
 - `scripts/prepare-shared-tenant-schema.js` — отдельная подтверждаемая подготовка базовой схемы. Startup выполняет только read-only проверку.
-- `src/storage/tenant-connection.js` — tenant connection pool с проверкой ожидаемой базы и схемы; unscoped `transact()` запрещён.
-- `src/storage/tenant-store.js` — `transactByToken` разрешает клинику по серверной сессии, блокирует строку организации и изменяет индексы только внутри транзакции.
+- `apps/api/src/storage/tenant-connection.js` — tenant connection pool с проверкой ожидаемой базы и схемы; unscoped `transact()` запрещён.
+- `apps/api/src/storage/tenant-store.js` — `transactByToken` разрешает клинику по серверной сессии, блокирует строку организации и изменяет индексы только внутри транзакции.
 - Tenant mode поддерживает session-scoped CRM storage/auth, но не наследует глобальные provider secrets и не включает Telegram transport или фоновые AI workers.
 - Тесты используют подставные соединения и HTTP/application fixtures. Они не заменяют проверку SQL, concurrency и schema permissions на отдельной одноразовой PostgreSQL-базе.
 

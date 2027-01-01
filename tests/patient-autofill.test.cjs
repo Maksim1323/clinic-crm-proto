@@ -2,7 +2,7 @@ const sessionFixture=require('./session-fixture.cjs');
 'use strict';
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('../src/workflow/patient-autofill');
+const {extractPatientInfo,applyPatientInfo,contactQuestion}=require('../apps/api/src/workflow/patient-autofill');
 const {createServer,receiveTelegramMessage}=require('./telegram-user-test-support.cjs');
 
 test('Только явно сообщённые имя и номер; без угадывания и данных других людей',()=>{
